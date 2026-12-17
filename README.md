@@ -1,5 +1,11 @@
 # wacrm — open-source WhatsApp CRM
 
+> **KareOps Connect (SDC branch).** This fork runs as *KareOps Connect*, Sai
+> Dental Care's shared WhatsApp inbox, with an isolated set of clinic patches
+> (send idempotency, STOP/START consent, clinic feature policy, log
+> redaction). See [`docs/kareops-connect.md`](./docs/kareops-connect.md). The
+> upstream project, its MIT licence and its copyright notice are unchanged.
+
 > Free, MIT-licensed, self-hosted CRM for WhatsApp® — shared inbox,
 > contacts, sales pipelines, broadcasts, and no-code automations on the
 > official WhatsApp Business API. Fork it, brand it, host it.

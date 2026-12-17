@@ -1,4 +1,5 @@
 import { getRequestConfig } from 'next-intl/server';
+import { brandMessages } from '@/lib/sdc/brand';
 
 const SUPPORTED_LOCALES = ['en', 'pt', 'es', 'ko'] as const;
 
@@ -23,6 +24,7 @@ export default getRequestConfig(async () => {
 
   return {
     locale,
-    messages,
+    // KareOps Connect: apply NEXT_PUBLIC_APP_NAME to every catalogue.
+    messages: brandMessages(messages),
   };
 });

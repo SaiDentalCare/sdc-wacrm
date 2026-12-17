@@ -17,6 +17,8 @@ import {
 } from '@/lib/whatsapp/template-body'
 import { supabaseAdmin } from './admin-client'
 import { getT } from '@/lib/i18n/translate'
+// KareOps Connect (SDC W3): marketing and media-header templates follow clinic policy.
+import { assertMessageAllowed } from '@/lib/sdc/policy'
 
 const t = getT('LibErrors')
 
@@ -141,6 +143,10 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
           )
         ).row
       : null
+
+  if (input.kind === 'template') {
+    await assertMessageAllowed(input.accountId, { messageType: 'template', template: templateRow })
+  }
 
   const attempt = async (phone: string): Promise<string> => {
     if (input.kind === 'template') {

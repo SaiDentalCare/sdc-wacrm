@@ -425,3 +425,111 @@ broadcasts, and outbound webhooks — the full scope of
 [#245](https://github.com/ArnasDon/wacrm/issues/245). Future ideas
 (deals/pipelines, templates, flows, a delivery queue for webhooks) are
 not yet scheduled.
+
+## KareOps Connect additions (SDC branch)
+
+Additive, and only on the SDC branch (`docs/kareops-connect.md`). The
+existing contracts above are unchanged.
+
+### `Idempotency-Key` on `POST /api/v1/messages`
+
+An optional header (8–200 characters: letters, digits, `.`, `_`, `:` or `-`)
+scoped to the API key's account. The key is reserved before Meta is
+contacted, so concurrent or repeated requests with the same key send at most
+once.
+
+| Situation | Response |
+| --- | --- |
+| First request | Normal `201`, or the normal error |
+| Repeat after success | The original `201` body, header `Idempotent-Replayed: true` |
+| Repeat while the first is still sending | `409 idempotency_in_progress`, `Retry-After: 2` |
+| Same key, different payload | `422 idempotency_key_reused` |
+| Repeat after a definite failure (validation, policy, consent, Meta 4xx) | Sent again, once, under the same key |
+| Outcome ambiguous (timeout, network error, Meta 5xx, crash, expired lease) | `502 outcome_unknown` first, then `409 outcome_unknown` on every repeat. **Never resent automatically** |
+| Meta accepted but storing failed | `500 db_error` first; a repeat returns `201` with `message_id: null` |
+
+Without the header, behaviour is exactly as documented above.
+
+The dashboard's internal `POST /api/whatsapp/send` uses the same mechanism
+(keys namespaced per signed-in user). It is not part of the public API.
+
+### `GET /api/v1/message-reservations/{key}`
+
+Scope `messages:read`. Returns `{ idempotency_key, status, attempt_count,
+message_id, whatsapp_message_id, conversation_id, contact_id, error_code,
+error_message, lease_expires_at, released_at, created_at, updated_at }`, where
+`status` is `sending | sent | failed | unknown`. Reading reconciles without
+contacting Meta:
+
+- a `sending` reservation past its lease becomes `unknown`;
+- an `unknown` reservation whose message is stored becomes `sent`.
+
+### `POST /api/v1/message-reservations/{key}/release`
+
+Scope `messages:send`. Body `{ "confirm_not_sent": true }`. Only an `unknown`
+reservation can be released, after you have confirmed (for example with
+`GET /api/v1/conversations/{id}/messages`) that it was not delivered. The
+release is recorded with the API key id, and the next request with the same
+key sends.
+
+### `GET` / `PUT /api/v1/contacts/{id}/consent`
+
+Scopes `contacts:read` / `contacts:write`. `GET` returns `{ contact_id,
+status, recorded, source, changed_at, evidence_method }`.
+
+Opt-out (always accepted):
+
+```json
+{ "status": "opted_out", "changed_at": "2026-12-17T09:30:00Z" }
+```
+
+Opt-in (only with the patient's explicit opt-in on record):
+
+```json
+{
+  "status": "opted_in",
+  "opt_in": {
+    "method": "written_form",
+    "reference": "CONSENT-FORM-2026-0142",
+    "captured_at": "2026-12-17T10:05:00Z",
+    "captured_by": "front-desk-2"
+  }
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `method` | `whatsapp_message`, `written_form`, `electronic_form` or `verbal_recorded` |
+| `reference` | 3–200 characters, an opaque id. For `whatsapp_message`, the wamid of an inbound message from this contact (its time replaces `captured_at`). No phone numbers or patient details |
+| `captured_at` | ISO-8601, not in the future, later than the stored opt-out |
+| `captured_by` | 3–100 characters: a staff id or role, no patient details |
+
+| Response | Meaning |
+| --- | --- |
+| `200 { contact_id, status, applied, changed_at, evidence_method? }` | Recorded. `applied: false` when a newer change was already stored |
+| `422 opt_in_evidence_required` | `opted_in` without `opt_in` |
+| `422 opt_in_evidence_invalid` | `whatsapp_message` reference is not an inbound message from this contact |
+| `409 opt_in_predates_opt_out` | The opt-in is not later than the stored opt-out |
+| `400 bad_request` | Malformed field, or a phone number in `reference` / `captured_by` |
+
+Every attempt is audited with the API key id. Every send path refuses an
+opted-out contact with `403 contact_opted_out`.
+
+### Policy refusals
+
+Sends refused by the clinic policy or by consent return `403` with code
+`marketing_disabled`, `outbound_media_disabled`, `external_ai_disabled`,
+`template_unverified` or `contact_opted_out`, or `503 consent_unavailable`.
+Nothing is sent in any of these cases.
+
+### Webhook additions
+
+- New events: `contact.opted_out` and `contact.opted_in`. Their data is
+  `{ contact_id, conversation_id, whatsapp_message_id, keyword, changed_at }`.
+- `message.received` data adds `interactive_reply_id` (null unless a button
+  or list option was tapped).
+- `message.status_updated` data adds `error_code` and `error_title` when
+  `status` is `failed`.
+
+The envelope `id` is still a fresh value per delivery. Dedupe on
+`(event, whatsapp_message_id[, status])`.

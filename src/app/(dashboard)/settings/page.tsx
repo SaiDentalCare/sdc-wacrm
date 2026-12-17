@@ -19,6 +19,7 @@ import { DealsSettings } from '@/components/settings/deals-settings';
 import { InboxSettings } from '@/components/settings/inbox-settings';
 import { MembersTab } from '@/components/settings/members-tab';
 import { ApiKeysSettings } from '@/components/settings/api-keys-settings';
+import { KareOpsPolicyPanel } from '@/components/sdc/kareops-policy-panel';
 import {
   resolveSection,
   type SettingsSection,
@@ -75,7 +76,13 @@ function SettingsPageInner() {
     profile: <ProfileForm />,
     security: <SecurityPanel />,
     appearance: <AppearancePanel />,
-    whatsapp: <WhatsAppConfig />,
+    whatsapp: (
+      <>
+        {/* KareOps Connect (SDC W3): clinic feature policy. */}
+        <KareOpsPolicyPanel />
+        <WhatsAppConfig />
+      </>
+    ),
     templates: <TemplateManager />,
     'quick-replies': <QuickRepliesManager />,
     fields: <FieldsAndTagsPanel />,

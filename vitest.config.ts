@@ -18,5 +18,7 @@ export default defineConfig({
       META_APP_SECRET: "test-meta-app-secret",
     },
     clearMocks: true,
+    // KareOps Connect: upstream-equivalent policy/consent stubs for upstream suites.
+    setupFiles: ["./src/lib/sdc/vitest-setup.ts"],
   },
 });

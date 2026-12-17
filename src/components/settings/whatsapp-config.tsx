@@ -19,6 +19,13 @@ import { useAuth } from '@/hooks/use-auth';
 import { useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import {
+  META_ID_INPUT_PROPS,
+  META_ID_RE,
+  SECRET_INPUT_PROPS,
+  isMetaIdOrEmpty,
+  looksLikeMetaAccessToken,
+} from '@/lib/whatsapp/credential-fields';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -39,8 +46,8 @@ type ResetReason = 'token_corrupted' | 'meta_api_error' | null;
 
 // Meta ids are decimal digit strings — mirrors the server-side check in
 // POST /api/whatsapp/config so the obvious paste mistakes get a named
-// field before a round-trip.
-const META_ID_RE = /^\d+$/;
+// field before a round-trip. The input attributes stop browser autofill
+// from putting a saved email/password into these fields.
 
 // `meta` object the config route attaches to every failed Meta call
 // (issue #505): what a user quotes to Meta support.
@@ -281,6 +288,15 @@ export function WhatsAppConfig() {
     }
     if (!config && (!accessToken.trim() || !tokenEdited)) {
       toast.error(t('accessTokenRequired'));
+      return;
+    }
+    if (
+      tokenEdited &&
+      accessToken !== MASKED_TOKEN &&
+      accessToken.trim() &&
+      !looksLikeMetaAccessToken(accessToken)
+    ) {
+      toast.error(t('accessTokenInvalid'));
       return;
     }
 
@@ -749,29 +765,52 @@ export function WhatsAppConfig() {
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="space-y-2">
-              <Label className="text-muted-foreground">{t('phoneNumberId')}</Label>
+              <Label htmlFor="wa-phone-number-id" className="text-muted-foreground">{t('phoneNumberId')}</Label>
               <Input
+                id="wa-phone-number-id"
+                name="meta-phone-number-id"
+                {...META_ID_INPUT_PROPS}
                 placeholder={t('phoneNumberIdPlaceholder')}
                 value={phoneNumberId}
                 onChange={(e) => setPhoneNumberId(e.target.value)}
+                aria-invalid={!isMetaIdOrEmpty(phoneNumberId) || undefined}
+                aria-describedby={!isMetaIdOrEmpty(phoneNumberId) ? 'wa-phone-number-id-error' : undefined}
                 className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
               />
+              {!isMetaIdOrEmpty(phoneNumberId) && (
+                <p id="wa-phone-number-id-error" className="text-xs text-destructive">
+                  {t('phoneNumberIdNotNumeric')}
+                </p>
+              )}
             </div>
 
             <div className="space-y-2">
-              <Label className="text-muted-foreground">{t('wabaId')}</Label>
+              <Label htmlFor="wa-waba-id" className="text-muted-foreground">{t('wabaId')}</Label>
               <Input
+                id="wa-waba-id"
+                name="meta-waba-id"
+                {...META_ID_INPUT_PROPS}
                 placeholder={t('wabaIdPlaceholder')}
                 value={wabaId}
                 onChange={(e) => setWabaId(e.target.value)}
+                aria-invalid={!isMetaIdOrEmpty(wabaId) || undefined}
+                aria-describedby={!isMetaIdOrEmpty(wabaId) ? 'wa-waba-id-error' : undefined}
                 className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
               />
+              {!isMetaIdOrEmpty(wabaId) && (
+                <p id="wa-waba-id-error" className="text-xs text-destructive">
+                  {t('wabaIdNotNumeric')}
+                </p>
+              )}
             </div>
 
             <div className="space-y-2">
-              <Label className="text-muted-foreground">{t('accessToken')}</Label>
+              <Label htmlFor="wa-access-token" className="text-muted-foreground">{t('accessToken')}</Label>
               <div className="relative">
                 <Input
+                  id="wa-access-token"
+                  name="meta-access-token"
+                  {...SECRET_INPUT_PROPS}
                   type={showToken ? 'text' : 'password'}
                   placeholder={t('accessTokenPlaceholder')}
                   value={accessToken}
@@ -803,8 +842,11 @@ export function WhatsAppConfig() {
             </div>
 
             <div className="space-y-2">
-              <Label className="text-muted-foreground">{t('webhookVerifyToken')}</Label>
+              <Label htmlFor="wa-webhook-verify-token" className="text-muted-foreground">{t('webhookVerifyToken')}</Label>
               <Input
+                id="wa-webhook-verify-token"
+                name="meta-webhook-verify-token"
+                {...SECRET_INPUT_PROPS}
                 placeholder={t('webhookVerifyTokenPlaceholder')}
                 value={verifyToken}
                 onChange={(e) => {
@@ -832,8 +874,12 @@ export function WhatsAppConfig() {
                 <span className="ml-1 text-muted-foreground">{t('optional')}</span>
               </Label>
               <Input
+                name="meta-two-step-pin"
                 type="text"
                 inputMode="numeric"
+                autoComplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
                 maxLength={6}
                 placeholder={t('pinPlaceholder')}
                 value={pin}

@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server'
+import { assertFeatureEnabled } from '@/lib/sdc/policy'
+import { kareOpsDashboardResponse } from '@/lib/sdc/http'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { decrypt } from '@/lib/whatsapp/encryption'
@@ -22,6 +24,8 @@ const t = getT('Api')
 export async function POST(request: Request) {
   try {
     const { supabase, accountId, userId } = await requireRole('admin')
+    // KareOps Connect (SDC W3): external AI follows clinic policy.
+    await assertFeatureEnabled(accountId, 'externalAiEnabled')
 
     const limit = checkRateLimit(`ai-test:${userId}`, RATE_LIMITS.adminAction)
     if (!limit.success) return rateLimitResponse(limit)
@@ -118,6 +122,8 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ ok: true })
   } catch (err) {
+    const refused = kareOpsDashboardResponse(err)
+    if (refused) return refused
     return toErrorResponse(err)
   }
 }

@@ -38,6 +38,9 @@ import {
   RATE_LIMITS,
 } from '@/lib/rate-limit';
 import { getT } from '@/lib/i18n/translate';
+// KareOps Connect (SDC W3): resuming a broadcast is marketing too.
+import { assertFeatureEnabled } from '@/lib/sdc/policy';
+import { kareOpsDashboardResponse } from '@/lib/sdc/http';
 
 const t = getT('Api');
 
@@ -55,6 +58,8 @@ export async function POST(
     // write, and viewers are read-only. Resuming is no different — it
     // puts real messages on real phones.
     const { supabase, accountId, userId } = await requireRole('agent');
+
+    await assertFeatureEnabled(accountId, 'marketingEnabled');
 
     const limit = checkRateLimit(
       `broadcast-resume:${userId}`,
@@ -134,6 +139,8 @@ export async function POST(
     if (claimedId) {
       await releaseBroadcastDelivery(supabaseAdmin(), claimedId).catch(() => {});
     }
+    const refused = kareOpsDashboardResponse(error);
+    if (refused) return refused;
     if (error instanceof BroadcastError) {
       return NextResponse.json(
         { error: error.message, code: error.code },

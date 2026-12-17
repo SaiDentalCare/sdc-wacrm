@@ -11,6 +11,9 @@ export const WEBHOOK_EVENTS = [
   'message.received', // an inbound WhatsApp message landed
   'message.status_updated', // a sent message advanced (sent/delivered/read)
   'conversation.created', // a new conversation was opened for a contact
+  // KareOps Connect (SDC W7): STOP/START keyword consent changes.
+  'contact.opted_out', // a contact sent STOP (or another opt-out keyword)
+  'contact.opted_in', // a contact sent START (or another opt-in keyword)
 ] as const;
 
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
@@ -21,6 +24,8 @@ export const WEBHOOK_EVENT_DESCRIPTIONS: Record<WebhookEvent, string> = {
   'message.status_updated':
     'A message you sent changed delivery status (sent/delivered/read/failed)',
   'conversation.created': 'A new conversation was opened',
+  'contact.opted_out': 'A contact opted out of WhatsApp messages (STOP)',
+  'contact.opted_in': 'A contact opted back in to WhatsApp messages (START)',
 };
 
 /** Type-narrow an unknown value into a valid `WebhookEvent`. */

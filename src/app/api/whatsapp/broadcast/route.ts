@@ -16,6 +16,11 @@ import {
   RATE_LIMITS,
 } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
+// KareOps Connect (SDC W3/W5/W7): marketing policy, consent and log redaction.
+import { assertFeatureEnabled, assertMessageAllowed } from '@/lib/sdc/policy'
+import { optedOutPhoneDigits, OPTED_OUT_MESSAGE } from '@/lib/sdc/consent'
+import { kareOpsDashboardResponse } from '@/lib/sdc/http'
+import { redactPhone } from '@/lib/sdc/redact'
 
 const t = getT('Api')
 
@@ -76,6 +81,9 @@ export async function POST(request: Request) {
     // Nothing about that is recoverable after the fact, so the check has
     // to happen here.
     const { supabase, accountId, userId } = await requireRole('agent')
+
+    // KareOps Connect (SDC W3): broadcasts are marketing.
+    await assertFeatureEnabled(accountId, 'marketingEnabled')
 
     // Per-user broadcast budget. Note: this limits how often a user
     // can *start* a campaign, not how many messages go out inside
@@ -163,6 +171,14 @@ export async function POST(request: Request) {
     }
     const templateRow = resolvedTemplate.row
 
+    // KareOps Connect (SDC W3/W7): media-header templates follow policy, and
+    // opted-out numbers are skipped before anything is sent.
+    await assertMessageAllowed(accountId, { messageType: 'template', template: templateRow })
+    const optedOut = await optedOutPhoneDigits(
+      accountId,
+      recipients.map((r) => sanitizePhoneForMeta(r.phone)),
+    )
+
     const results: BroadcastResult[] = []
     let sentCount = 0
     let failedCount = 0
@@ -176,6 +192,12 @@ export async function POST(request: Request) {
           status: 'failed',
           error: t('broadcast.invalidPhoneFormat'),
         })
+        failedCount++
+        continue
+      }
+
+      if (optedOut.has(sanitized)) {
+        results.push({ phone: recipient.phone, status: 'failed', error: OPTED_OUT_MESSAGE })
         failedCount++
         continue
       }
@@ -223,7 +245,7 @@ export async function POST(request: Request) {
         sentCount++
       } else {
         console.error(
-          `Failed to send broadcast to ${recipient.phone}:`,
+          `Failed to send broadcast to ${redactPhone(recipient.phone)}:`,
           lastError
         )
         results.push({
@@ -245,6 +267,8 @@ export async function POST(request: Request) {
   } catch (error) {
     // requireRole throws Unauthorized/Forbidden; toErrorResponse maps
     // those to 401/403 and collapses anything else to a generic 500.
+    const refused = kareOpsDashboardResponse(error)
+    if (refused) return refused
     console.error('Error in WhatsApp broadcast POST:', error)
     return toErrorResponse(error)
   }

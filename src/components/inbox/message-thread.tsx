@@ -74,6 +74,12 @@ import {
   isTempMessage,
   newTempMessageId,
 } from "@/lib/inbox/optimistic-messages";
+// KareOps Connect (SDC W1): idempotent dashboard sends + double-send guard.
+import {
+  claimDashboardSend,
+  postDashboardSend,
+  SendUnconfirmedError,
+} from "@/lib/sdc/dashboard-send";
 
 const MESSAGE_PAGE_SIZE = 200;
 
@@ -577,6 +583,15 @@ export function MessageThread({
     async (text: string, replyToId?: string) => {
       if (!conversation) return;
 
+      const sendBody = {
+        conversation_id: conversation.id,
+        message_type: "text",
+        content_text: text,
+        reply_to_message_id: replyToId,
+      };
+      const ticket = claimDashboardSend(sendBody);
+      if (!ticket) return;
+
       const tempId = newTempMessageId();
 
       // Optimistic update — shows the message immediately with "sending" status
@@ -594,16 +609,7 @@ export function MessageThread({
       setReplyTo(null);
 
       try {
-        const res = await fetch("/api/whatsapp/send", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            conversation_id: conversation.id,
-            message_type: "text",
-            content_text: text,
-            reply_to_message_id: replyToId,
-          }),
-        });
+        const res = await postDashboardSend(sendBody);
 
         const payload = await res.json().catch(() => ({}));
 
@@ -625,6 +631,8 @@ export function MessageThread({
         const reason = err instanceof Error ? err.message : t("networkError");
         toast.error(t("sendFailed", { reason }));
         onUpdateMessage(tempId, { status: "failed" });
+      } finally {
+        ticket.release();
       }
     },
     [conversation, onNewMessage, onUpdateMessage, t]
@@ -642,6 +650,17 @@ export function MessageThread({
           ? payload.caption || payload.filename || t("documentFallback")
           : payload.caption;
 
+      const sendBody = {
+        conversation_id: conversation.id,
+        message_type: payload.kind,
+        media_url: payload.mediaUrl,
+        content_text: contentText,
+        filename: payload.filename,
+        reply_to_message_id: payload.replyToId,
+      };
+      const ticket = claimDashboardSend(sendBody);
+      if (!ticket) return;
+
       const tempId = newTempMessageId();
       const optimisticMsg: Message = {
         id: tempId,
@@ -658,18 +677,7 @@ export function MessageThread({
       setReplyTo(null);
 
       try {
-        const res = await fetch("/api/whatsapp/send", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            conversation_id: conversation.id,
-            message_type: payload.kind,
-            media_url: payload.mediaUrl,
-            content_text: contentText,
-            filename: payload.filename,
-            reply_to_message_id: payload.replyToId,
-          }),
-        });
+        const res = await postDashboardSend(sendBody);
 
         const data = await res.json().catch(() => ({}));
 
@@ -690,7 +698,13 @@ export function MessageThread({
         const reason = err instanceof Error ? err.message : t("networkError");
         toast.error(t("sendFailed", { reason }));
         onUpdateMessage(tempId, { status: "failed" });
-        void deleteAccountMedia(CHAT_MEDIA_BUCKET, payload.path).catch(() => {});
+        // KareOps Connect: a lost connection may still have delivered the
+        // message, and Meta fetches the media from this object — keep it.
+        if (!(err instanceof SendUnconfirmedError)) {
+          void deleteAccountMedia(CHAT_MEDIA_BUCKET, payload.path).catch(() => {});
+        }
+      } finally {
+        ticket.release();
       }
     },
     [conversation, onNewMessage, onUpdateMessage, t],
@@ -699,6 +713,15 @@ export function MessageThread({
   const handleSendInteractive = useCallback(
     async (payload: InteractiveMessagePayload, replyToId?: string) => {
       if (!conversation) return;
+
+      const sendBody = {
+        conversation_id: conversation.id,
+        message_type: "interactive",
+        interactive_payload: payload,
+        reply_to_message_id: replyToId,
+      };
+      const ticket = claimDashboardSend(sendBody);
+      if (!ticket) return;
 
       const tempId = newTempMessageId();
       // Optimistic bubble — renders the buttons/list immediately via the
@@ -717,16 +740,7 @@ export function MessageThread({
       onNewMessage(optimisticMsg);
 
       try {
-        const res = await fetch("/api/whatsapp/send", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            conversation_id: conversation.id,
-            message_type: "interactive",
-            interactive_payload: payload,
-            reply_to_message_id: replyToId,
-          }),
-        });
+        const res = await postDashboardSend(sendBody);
 
         const data = await res.json().catch(() => ({}));
 
@@ -744,6 +758,8 @@ export function MessageThread({
         const reason = err instanceof Error ? err.message : t("networkError");
         toast.error(t("sendFailed", { reason }));
         onUpdateMessage(tempId, { status: "failed" });
+      } finally {
+        ticket.release();
       }
     },
     [conversation, onNewMessage, onUpdateMessage, t],
@@ -780,6 +796,25 @@ export function MessageThread({
       if (!conversation) return;
 
       const renderedBody = renderTemplateBody(template.body_text, values.body);
+      const sendBody = {
+        conversation_id: conversation.id,
+        message_type: "template",
+        template_name: template.name,
+        template_language: template.language,
+        // Structured params drive the new send-builder path
+        // (header media + URL button substitution). Body values
+        // are mirrored under both shapes so the route can fall
+        // back if the template row isn't found locally.
+        template_message_params: {
+          body: values.body,
+          headerText: values.headerText,
+          buttonParams: values.buttonParams,
+        },
+        template_params: values.body,
+        content_text: renderedBody,
+      };
+      const ticket = claimDashboardSend(sendBody);
+      if (!ticket) return;
       const tempId = newTempMessageId();
 
       const optimisticMsg: Message = {
@@ -796,27 +831,7 @@ export function MessageThread({
       onNewMessage(optimisticMsg);
 
       try {
-        const res = await fetch("/api/whatsapp/send", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            conversation_id: conversation.id,
-            message_type: "template",
-            template_name: template.name,
-            template_language: template.language,
-            // Structured params drive the new send-builder path
-            // (header media + URL button substitution). Body values
-            // are mirrored under both shapes so the route can fall
-            // back if the template row isn't found locally.
-            template_message_params: {
-              body: values.body,
-              headerText: values.headerText,
-              buttonParams: values.buttonParams,
-            },
-            template_params: values.body,
-            content_text: renderedBody,
-          }),
-        });
+        const res = await postDashboardSend(sendBody);
 
         const payload = await res.json().catch(() => ({}));
 
@@ -834,6 +849,8 @@ export function MessageThread({
         const reason = err instanceof Error ? err.message : t("networkError");
         toast.error(t("sendTemplateFailed", { reason }));
         onUpdateMessage(tempId, { status: "failed" });
+      } finally {
+        ticket.release();
       }
     },
     [conversation, onNewMessage, onUpdateMessage, t],

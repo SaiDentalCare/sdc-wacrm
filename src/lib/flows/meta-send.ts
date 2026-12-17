@@ -15,6 +15,7 @@ import {
   resolveEngineRecipient,
   sendWithPhoneVariants,
 } from '@/lib/whatsapp/engine-send'
+import { assertFeatureEnabled } from '@/lib/sdc/policy'
 import { supabaseAdmin } from './admin-client'
 import { getT } from '@/lib/i18n/translate'
 
@@ -163,6 +164,8 @@ interface SendMediaEngineArgs {
 export async function engineSendMedia(
   args: SendMediaEngineArgs,
 ): Promise<{ whatsapp_message_id: string }> {
+  // KareOps Connect (SDC W3): no outbound media while the clinic policy forbids it.
+  await assertFeatureEnabled(args.accountId, 'outboundMediaEnabled')
   return engineSendBase(
     args,
     ({ phoneNumberId, accessToken }, phone) =>

@@ -28,6 +28,8 @@ import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
+// KareOps Connect (SDC W7): inbound STOP/START consent keywords.
+import { applyInboundConsentKeyword } from '@/lib/sdc/consent'
 import {
   applyBroadcastRecipientStatus,
   flagBroadcastReply,
@@ -504,6 +506,8 @@ async function handleStatusUpdate(
         whatsapp_message_id: status.id,
         conversation_id: advanced.conversation_id,
         status: status.status,
+        // KareOps Connect (SDC W6): Meta's reason, present only on `failed`.
+        ...(failure ? { error_code: failure.code, error_title: failure.title } : {}),
       }
     )
   }
@@ -833,6 +837,33 @@ async function processMessage(
   // trigger installed in migration 003).
   await flagBroadcastReplyIfAny(accountId, contactRecord.id)
 
+  // KareOps Connect (SDC W7): STOP/START. Recorded BEFORE flows,
+  // automations and AI run, so nothing answers an opt-out (every send path
+  // also refuses an opted-out contact). Announced to API subscribers so
+  // the dental server applies it to every provider. Never throws.
+  const consentChange = await applyInboundConsentKeyword({
+    accountId,
+    contactId: contactRecord.id,
+    text: contentText ?? message.text?.body ?? null,
+    inboundMessageId: message.id,
+    occurredAt: receivedAt,
+  })
+  if (consentChange?.applied) {
+    await dispatchWebhookEvent(
+      supabaseAdmin(),
+      accountId,
+      consentChange.status === 'opted_out' ? 'contact.opted_out' : 'contact.opted_in',
+      {
+        contact_id: contactRecord.id,
+        conversation_id: conversation.id,
+        whatsapp_message_id: message.id,
+        keyword: consentChange.keyword,
+        changed_at: receivedAt,
+      }
+    )
+  }
+  const optedOutNow = consentChange?.status === 'opted_out'
+
   // ============================================================
   // Flow runner dispatch.
   //
@@ -852,7 +883,7 @@ async function processMessage(
   // no active flows take the runner's early-exit "no_match" path
   // basically for free (one indexed SELECT for the active run).
   // ============================================================
-  const flowResult = await dispatchInboundToFlows({
+  const flowResult = optedOutNow ? null : await dispatchInboundToFlows({
     accountId,
     userId: configOwnerUserId,
     contactId: contactRecord.id,
@@ -872,7 +903,7 @@ async function processMessage(
           },
     isFirstInboundMessage,
   })
-  const flowConsumed = flowResult.consumed
+  const flowConsumed = flowResult ? flowResult.consumed : true
 
   // Fire any automations that react to this webhook event. All dispatches
   // run here (not earlier) so the contact, conversation, and inbound
@@ -937,7 +968,7 @@ async function processMessage(
   // logging zero steps. `runAutomationsForTrigger` owns its own try/catch
   // and never throws; the `.catch` is belt-and-braces so one trigger
   // type's failure can't skip the rest of the loop.
-  for (const triggerType of automationTriggers) {
+  for (const triggerType of optedOutNow ? [] : automationTriggers) {
     await runAutomationsForTrigger({
       accountId,
       triggerType,
@@ -982,6 +1013,8 @@ async function processMessage(
     whatsapp_message_id: message.id,
     content_type: contentType,
     text: contentText,
+    // KareOps Connect (SDC W6): the tapped button/list option id, if any.
+    interactive_reply_id: interactiveReplyId ?? null,
   })
 }
 

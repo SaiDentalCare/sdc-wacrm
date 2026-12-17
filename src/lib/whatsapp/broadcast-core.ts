@@ -26,6 +26,9 @@ import {
   isRecipientNotAllowedError,
 } from '@/lib/whatsapp/phone-utils';
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
+// KareOps Connect (SDC W3/W7): marketing policy and consent for every fan-out.
+import { getKareOpsPolicy, policyRefusal, FEATURE_ERRORS } from '@/lib/sdc/policy';
+import { optedOutPhoneDigits, OPTED_OUT_MESSAGE } from '@/lib/sdc/consent';
 import type { MessageTemplate } from '@/types';
 import { findOrCreateContact } from '@/lib/api/v1/contacts';
 
@@ -269,7 +272,37 @@ export async function deliverBroadcast(
   db: SupabaseClient,
   plan: BroadcastPlan
 ): Promise<void> {
+  // KareOps Connect (SDC W3/W7). Checked when delivery starts, so an API
+  // broadcast or a resume after the policy changed sends nothing. A
+  // refused campaign marks its recipients failed with the reason; an
+  // opted-out recipient (or an unreadable consent store) is skipped.
+  const policy = await getKareOpsPolicy(plan.accountId);
+  const refusal = !policy.marketingEnabled
+    ? FEATURE_ERRORS.marketingEnabled.message
+    : policyRefusal(policy, { messageType: 'template', template: plan.templateRow })?.message ?? null;
+  let optedOut: Set<string> | null = null;
+  let consentError: string | null = null;
+  if (!refusal) {
+    try {
+      optedOut = await optedOutPhoneDigits(plan.accountId, plan.planned.map((r) => r.phone));
+    } catch (err) {
+      consentError = err instanceof Error ? err.message : 'Consent could not be verified.';
+    }
+  }
+
   for (const recipient of plan.planned) {
+    const blocked =
+      refusal ??
+      consentError ??
+      (optedOut?.has(recipient.phone.replace(/\D/g, '')) ? OPTED_OUT_MESSAGE : null);
+    if (blocked) {
+      await db
+        .from('broadcast_recipients')
+        .update({ status: 'failed', error_message: blocked })
+        .eq('id', recipient.recipientRowId);
+      continue;
+    }
+
     const variants = phoneVariants(recipient.phone);
     let sentMessageId: string | null = null;
     let lastError: string | null = null;

@@ -1,6 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import type { AiConfig } from './types'
+// KareOps Connect (SDC W3): no external AI call while the clinic policy forbids it.
+import { isFeatureEnabled } from '@/lib/sdc/policy'
 
 interface AiConfigRow {
   provider: 'openai' | 'anthropic' | 'openai_compatible'
@@ -35,6 +37,9 @@ export async function loadAiConfig(
   opts: { requireActive?: boolean } = {},
 ): Promise<AiConfig | null> {
   const { requireActive = true } = opts
+  // Every AI use (draft, playground, auto-reply, retrieval) loads its key
+  // here, so "not configured" is the single, already-handled refusal.
+  if (!(await isFeatureEnabled(accountId, 'externalAiEnabled'))) return null
   const { data, error } = await db
     .from('ai_configs')
     .select(CONFIG_COLUMNS)
@@ -99,6 +104,8 @@ export async function loadEmbeddingsKey(
   db: SupabaseClient,
   accountId: string,
 ): Promise<{ key: string | null; corrupt: boolean }> {
+  // Knowledge stays indexable lexically; no embeddings call leaves the server.
+  if (!(await isFeatureEnabled(accountId, 'externalAiEnabled'))) return { key: null, corrupt: false }
   const { data, error } = await db
     .from('ai_configs')
     .select('embeddings_api_key')

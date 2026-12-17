@@ -1,5 +1,8 @@
 import type { MessageTemplate } from "@/types";
 import type { TemplateSendValues } from "@/components/inbox/template-picker";
+import { claimDashboardSend, postDashboardSend } from "@/lib/sdc/dashboard-send";
+
+const ALREADY_SENDING = "This template is already being sent.";
 
 export function contactTemplateSendBody(
   contactId: string,
@@ -30,11 +33,17 @@ export async function sendContactTemplate(
   values: TemplateSendValues,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ContactTemplateSendResult> {
-  const res = await fetchImpl("/api/whatsapp/send", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(contactTemplateSendBody(contactId, template, values)),
-  });
+  // KareOps Connect (SDC W1): one Idempotency-Key per send, reused for
+  // network retries; an identical send already in flight is dropped.
+  const body = contactTemplateSendBody(contactId, template, values);
+  const ticket = claimDashboardSend(body);
+  if (!ticket) return { ok: false, reason: ALREADY_SENDING };
+  let res: Response;
+  try {
+    res = await postDashboardSend(body, { fetchImpl });
+  } finally {
+    ticket.release();
+  }
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
     return { ok: false, reason: payload?.error || `HTTP ${res.status}` };

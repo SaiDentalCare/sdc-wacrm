@@ -13,6 +13,10 @@ import {
 } from '@/lib/whatsapp/send-message'
 import { isUniqueViolation } from '@/lib/contacts/dedupe'
 import { getT } from '@/lib/i18n/translate'
+import {
+  reserveDashboardSend,
+  runDashboardReservedSend,
+} from '@/lib/sdc/dashboard-idempotency'
 
 const t = getT('Api')
 
@@ -152,13 +156,20 @@ export async function POST(request: Request) {
       )
     }
 
-    // Delegate to the shared send core (validates, sends to Meta with
-    // phone-variant retry, persists, pauses active flow runs). Its
-    // `SendMessageError` carries a machine code + HTTP status; the
-    // dashboard maps it to the internal `{ error }` shape.
-    try {
-      const result = await sendMessageToConversation(supabase, accountId, {
-        conversationId,
+    // KareOps Connect (SDC W1): reserve the optional Idempotency-Key before
+    // anything reaches Meta. A retry or concurrent duplicate gets the
+    // stored outcome instead of a second send.
+    const reserved = await reserveDashboardSend(request, {
+      accountId,
+      userId,
+      conversationId,
+      body,
+    })
+    if (reserved.kind === 'response') return reserved.response
+    const targetConversationId = conversationId
+    const send = () =>
+      sendMessageToConversation(supabase, accountId, {
+        conversationId: targetConversationId,
         messageType: message_type,
         contentText: content_text,
         mediaUrl: media_url,
@@ -170,7 +181,23 @@ export async function POST(request: Request) {
         interactivePayload: interactive_payload,
         replyToMessageId: reply_to_message_id,
         senderId: userId,
+        clientReference:
+          reserved.kind === 'claimed' ? reserved.clientReference : null,
       })
+    if (reserved.kind === 'claimed') {
+      return await runDashboardReservedSend(
+        reserved.reservation,
+        conversationId,
+        send
+      )
+    }
+
+    // Delegate to the shared send core (validates, sends to Meta with
+    // phone-variant retry, persists, pauses active flow runs). Its
+    // `SendMessageError` carries a machine code + HTTP status; the
+    // dashboard maps it to the internal `{ error }` shape.
+    try {
+      const result = await send()
 
       return NextResponse.json({
         success: true,

@@ -49,6 +49,10 @@ import {
   templateContentText,
   templateHeaderMediaUrl,
 } from '@/lib/whatsapp/template-body';
+// KareOps Connect (SDC W3/W5/W7): clinic policy, consent and log redaction.
+import { assertMessageAllowed, KareOpsPolicyError } from '@/lib/sdc/policy';
+import { assertContactCanReceive } from '@/lib/sdc/consent';
+import { redactPhone } from '@/lib/sdc/redact';
 
 export const MEDIA_KINDS = ['image', 'video', 'document', 'audio'] as const;
 export const VALID_MESSAGE_TYPES = [
@@ -66,11 +70,19 @@ export const VALID_MESSAGE_TYPES = [
 export class SendMessageError extends Error {
   readonly code: string;
   readonly status: number;
-  constructor(code: string, message: string, status: number) {
-    super(message);
+  /** KareOps Connect (SDC W1): set on `db_error` — Meta accepted this wamid. */
+  readonly whatsappMessageId?: string;
+  constructor(
+    code: string,
+    message: string,
+    status: number,
+    extra?: { cause?: unknown; whatsappMessageId?: string }
+  ) {
+    super(message, extra?.cause !== undefined ? { cause: extra.cause } : undefined);
     this.name = 'SendMessageError';
     this.code = code;
     this.status = status;
+    this.whatsappMessageId = extra?.whatsappMessageId;
   }
 }
 
@@ -90,6 +102,8 @@ export interface SendMessageParams {
   interactivePayload?: InteractiveMessagePayload | null;
   replyToMessageId?: string | null;
   senderId?: string | null;
+  /** KareOps Connect (SDC W1): the API Idempotency-Key, stored on the message for reconciliation. */
+  clientReference?: string | null;
 }
 
 export interface SendMessageResult {
@@ -204,6 +218,7 @@ export async function sendMessageToConversation(
     templateMessageParams,
     interactivePayload,
     replyToMessageId,
+    clientReference,
   } = params;
 
   if (!conversationId) {
@@ -343,6 +358,19 @@ export async function sendMessageToConversation(
     sendLanguage = resolved.language;
   }
 
+  // KareOps Connect (SDC W3/W7): refuse before Meta is contacted when the
+  // contact opted out (STOP) or the clinic policy forbids this message
+  // kind (media, media-header or marketing templates).
+  try {
+    await assertContactCanReceive(accountId, contact.id);
+    await assertMessageAllowed(accountId, { messageType, template: templateRow });
+  } catch (err) {
+    if (err instanceof KareOpsPolicyError) {
+      throw new SendMessageError(err.code, err.message, err.status);
+    }
+    throw err;
+  }
+
   const attempt = async (phone: string): Promise<string> => {
     if (messageType === 'template') {
       const result = await sendTemplateMessage({
@@ -435,7 +463,7 @@ export async function sendMessageToConversation(
         }
         lastError = err;
         console.warn(
-          `[send-message] variant "${variant}" rejected by Meta, trying next…`
+          `[send-message] variant "${redactPhone(variant)}" rejected by Meta, trying next…`
         );
       }
     }
@@ -445,12 +473,14 @@ export async function sendMessageToConversation(
     const message =
       err instanceof Error ? err.message : 'Unknown Meta API error';
     console.error('[send-message] Meta send failed for all variants:', message);
-    throw new SendMessageError('meta_error', `Meta API error: ${message}`, 502);
+    // The cause lets the idempotent API path tell a Meta 4xx rejection
+    // from an ambiguous timeout or 5xx (SDC W1).
+    throw new SendMessageError('meta_error', `Meta API error: ${message}`, 502, { cause: err });
   }
 
   if (hasValidPhone && workingPhone !== sanitizedPhone) {
     console.log(
-      `[send-message] Auto-corrected contact phone: ${sanitizedPhone} → ${workingPhone}`
+      `[send-message] Auto-corrected contact phone: ${redactPhone(sanitizedPhone)} → ${redactPhone(workingPhone)}`
     );
     await db
       .from('contacts')
@@ -498,16 +528,18 @@ export async function sendMessageToConversation(
       message_id: waMessageId,
       status: 'sent',
       reply_to_message_id: replyToMessageId || null,
+      ...(clientReference ? { sdc_client_reference: clientReference } : {}),
     })
     .select()
     .single();
 
   if (msgError) {
-    console.error('[send-message] error inserting sent message:', msgError);
+    console.error('[send-message] error inserting sent message:', msgError.code ?? msgError.message);
     throw new SendMessageError(
       'db_error',
       `Message sent to Meta but failed to save to DB: ${msgError.message}`,
-      500
+      500,
+      { whatsappMessageId: waMessageId }
     );
   }
 

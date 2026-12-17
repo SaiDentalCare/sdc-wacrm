@@ -47,6 +47,7 @@ import {
   MEDIA_MAX_BYTES_BY_KIND,
 } from "@/lib/storage/upload-media";
 import { ReplyQuote } from "./reply-quote";
+import { useKareOpsPolicy } from "@/hooks/use-kareops-policy";
 import { useTranslations } from "next-intl";
 import {
   InteractiveBuilder,
@@ -143,6 +144,8 @@ export function MessageComposer({
 }: MessageComposerProps) {
   const t = useTranslations("Inbox.composer");
   const tGate = useTranslations("GatedButton");
+  // KareOps Connect (SDC W3): hide controls the clinic policy refuses.
+  const kareOps = useKareOpsPolicy();
 
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -652,6 +655,7 @@ export function MessageComposer({
               the full width; on sm+ it sits inline before the textarea. */}
           <div className="order-2 flex basis-full items-end gap-2 sm:order-1 sm:basis-auto">
           {/* Attach menu — photo / video / document / voice. */}
+          {kareOps.outboundMediaEnabled && (
           <DropdownMenu>
             <DropdownMenuTrigger
               disabled={inputsDisabled || busy}
@@ -689,6 +693,7 @@ export function MessageComposer({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+          )}
 
           {/* + menu — interactive messages + quick replies. Gated on the
               24h window like free-form text (interactive requires it). */}
@@ -730,6 +735,7 @@ export function MessageComposer({
             <LayoutTemplate className="h-4 w-4" />
           </GatedButton>
 
+          {kareOps.externalAiEnabled && (
           <GatedButton
             variant="ghost"
             size="sm"
@@ -746,6 +752,7 @@ export function MessageComposer({
               <Sparkles className="h-4 w-4" />
             )}
           </GatedButton>
+          )}
           </div>
 
           <textarea

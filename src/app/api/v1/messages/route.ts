@@ -29,6 +29,10 @@
 // Response (201):
 //   { "data": { "message_id", "whatsapp_message_id", "conversation_id",
 //               "contact_id", "contact_created" } }
+//
+// KareOps Connect (SDC W1): an optional `Idempotency-Key` header reserves
+// the key durably before Meta is contacted. A repeat never sends twice;
+// see src/lib/sdc/idempotency.ts for the replay and `unknown` rules.
 // ============================================================
 
 import { after } from 'next/server';
@@ -43,6 +47,15 @@ import {
 } from '@/lib/whatsapp/send-message';
 import type { InteractiveMessagePayload } from '@/lib/whatsapp/interactive';
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver';
+import {
+  beginSend,
+  hashSendRequest,
+  parseIdempotencyKey,
+  runReservedSend,
+  type SendReservation,
+  type SendTracking,
+  type SentResult,
+} from '@/lib/sdc/idempotency';
 
 export async function POST(request: Request) {
   try {
@@ -98,6 +111,17 @@ export async function POST(request: Request) {
       interactivePayload,
     });
 
+    // KareOps Connect (SDC W1): reserve the Idempotency-Key, if any, before
+    // a contact is created or anything is sent.
+    const idempotencyKey = parseIdempotencyKey(request.headers.get('idempotency-key'));
+    let reservation: SendReservation | null = null;
+    if (idempotencyKey) {
+      const begun = await beginSend(ctx.supabase, ctx.accountId, idempotencyKey, hashSendRequest(body));
+      if (begun.kind === 'replay') return begun.response;
+      reservation = begun.reservation;
+    }
+
+    const perform = async (track: (t: SendTracking) => void): Promise<SentResult> => {
     // Find-or-create the conversation for this phone, then send. Both
     // steps share `SendMessageError`, so one catch maps the whole
     // pipeline to the envelope.
@@ -107,6 +131,11 @@ export async function POST(request: Request) {
       to,
       typeof body.name === 'string' ? body.name : null
     );
+    track({
+      conversationId: resolved.conversationId,
+      contactId: resolved.contactId,
+      contactCreated: resolved.contactCreated,
+    });
 
     if (resolved.conversationCreated) {
       after(() =>
@@ -136,19 +165,21 @@ export async function POST(request: Request) {
           typeof body.reply_to_message_id === 'string'
             ? body.reply_to_message_id
             : null,
+        clientReference: idempotencyKey,
       }
     );
 
-    return ok(
-      {
-        message_id: result.messageId,
-        whatsapp_message_id: result.whatsappMessageId,
-        conversation_id: resolved.conversationId,
-        contact_id: resolved.contactId,
-        contact_created: resolved.contactCreated,
-      },
-      201
-    );
+    return {
+      message_id: result.messageId,
+      whatsapp_message_id: result.whatsappMessageId,
+      conversation_id: resolved.conversationId,
+      contact_id: resolved.contactId,
+      contact_created: resolved.contactCreated,
+    };
+    };
+
+    if (reservation) return await runReservedSend(ctx.supabase, reservation, perform);
+    return ok(await perform(() => undefined), 201);
   } catch (err) {
     if (err instanceof SendMessageError) {
       return fail(err.code, err.message, err.status);

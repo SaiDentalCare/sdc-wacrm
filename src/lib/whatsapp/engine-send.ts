@@ -9,6 +9,8 @@ import {
 } from '@/lib/whatsapp/wa-identity';
 import { assertConversationInAccount } from '@/lib/whatsapp/conversation-scope';
 import { getT } from '@/lib/i18n/translate';
+// KareOps Connect (SDC W7): STOP/START consent for every engine send.
+import { assertContactCanReceive } from '@/lib/sdc/consent';
 
 const t = getT('LibErrors');
 
@@ -46,6 +48,11 @@ export async function resolveEngineRecipient(
 
   // Same for the conversation (GHSA-m4fx-g6pr-hrw8).
   await assertConversationInAccount(db, args.conversationId, args.accountId);
+
+  // KareOps Connect (SDC W7): automations, flows and AI auto-replies all
+  // resolve their recipient here, so an opted-out contact is refused
+  // before any of them reaches Meta.
+  await assertContactCanReceive(args.accountId, contact.id);
 
   // Phone number, or the business-scoped user ID if Meta gave none (#519).
   const sendTarget = resolveContactSendTarget(contact);

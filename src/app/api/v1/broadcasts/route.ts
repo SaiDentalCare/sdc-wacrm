@@ -42,10 +42,15 @@ import {
   deliverBroadcast,
   BroadcastError,
 } from '@/lib/whatsapp/broadcast-core';
+import { assertFeatureEnabled } from '@/lib/sdc/policy';
+import { kareOpsApiResponse } from '@/lib/sdc/http';
 
 export async function POST(request: Request) {
   try {
     const ctx = await requireApiKey(request, 'broadcasts:send');
+
+    // KareOps Connect (SDC W3): broadcasts are marketing.
+    await assertFeatureEnabled(ctx.accountId, 'marketingEnabled');
 
     const body = (await request.json().catch(() => null)) as Record<
       string,
@@ -91,6 +96,8 @@ export async function POST(request: Request) {
       202
     );
   } catch (err) {
+    const refused = kareOpsApiResponse(err);
+    if (refused) return refused;
     if (err instanceof BroadcastError) {
       return fail(err.code, err.message, err.status);
     }

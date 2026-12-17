@@ -112,12 +112,21 @@ interface SidebarProps {
 }
 
 import { useTranslations } from "next-intl";
+// KareOps Connect (SDC W3/branding): policy-hidden items and the app name.
+import { useKareOpsPolicy } from "@/hooks/use-kareops-policy";
+import { APP_NAME } from "@/lib/sdc/brand";
 
 export function Sidebar({ open = false, onClose }: SidebarProps) {
   const t = useTranslations("Sidebar");
   const pathname = usePathname();
   const { profile, profileLoading, account, accountRole, signOut } = useAuth();
   const totalUnread = useTotalUnread();
+  const kareOps = useKareOpsPolicy();
+  const visibleNavItems = navItems.filter(
+    (item) =>
+      (item.href !== "/broadcasts" || kareOps.marketingEnabled) &&
+      (item.href !== "/agents" || kareOps.externalAiEnabled),
+  );
   const unreadNotifications = useUnreadNotifications();
   // Only surface the account-name strip when it actually carries
   // information. A solo user's personal account is named after them
@@ -192,7 +201,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
               <MessageSquare className="h-4 w-4" />
             </div>
             <span className="text-sm font-semibold text-foreground">
-              {t("title")}
+              {APP_NAME}
             </span>
           </Link>
           <button
@@ -208,7 +217,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
         {/* Main navigation */}
         <nav className="flex-1 overflow-y-auto px-3 py-4">
           <ul className="flex flex-col gap-1">
-            {navItems.map((item) => {
+            {visibleNavItems.map((item) => {
               const isActive =
                 pathname === item.href ||
                 (item.href !== "/dashboard" && pathname.startsWith(item.href));
