@@ -15,6 +15,7 @@ import { getT } from '@/lib/i18n/translate'
 import { resolveMetaMediaLink } from '@/lib/storage/media-access'
 import { isMediaHeaderKind } from './media-header-types'
 import { isMetaMediaId, parseMetaMediaUrl } from './meta-media-url'
+import { assertManualTestingSend } from '@/lib/sdc/testing-mode'
 
 const ti = getT('Validation.interactive')
 
@@ -144,6 +145,56 @@ export async function verifyPhoneNumber(
     await throwMetaError(response, `Meta API error: ${response.status}`)
   }
   return response.json()
+}
+
+/**
+ * Read-only: how Meta itself sees the number's registration and webhook
+ * routing. Each field set is fetched separately and a failure leaves it
+ * null, so a field an older Graph version lacks never breaks the probe.
+ *   platform_type: CLOUD_API once registered on the Cloud API
+ *                  (NOT_APPLICABLE when not registered).
+ *   webhook_configuration: the callback Meta will use for this number
+ *                  (`phone_number` / `whatsapp_business_account` overrides
+ *                  win over `application`).
+ */
+export interface MetaPhoneRegistration {
+  platform_type: string | null
+  status: string | null
+  is_on_biz_app: boolean | null
+  webhook_configuration: {
+    application?: string
+    whatsapp_business_account?: string
+    phone_number?: string
+  } | null
+}
+
+export async function getPhoneRegistration(
+  args: VerifyPhoneNumberArgs
+): Promise<MetaPhoneRegistration> {
+  const { phoneNumberId, accessToken } = args
+  const read = async (fields: string): Promise<Record<string, unknown> | null> => {
+    try {
+      const response = await fetch(`${META_API_BASE}/${phoneNumberId}?fields=${fields}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      })
+      return response.ok ? ((await response.json()) as Record<string, unknown>) : null
+    } catch {
+      return null
+    }
+  }
+  const [core, coexistence, webhook] = await Promise.all([
+    read('platform_type,status'),
+    read('is_on_biz_app'),
+    read('webhook_configuration'),
+  ])
+  const text = (v: unknown) => (typeof v === 'string' && v ? v : null)
+  const hook = webhook?.webhook_configuration
+  return {
+    platform_type: text(core?.platform_type),
+    status: text(core?.status),
+    is_on_biz_app: typeof coexistence?.is_on_biz_app === 'boolean' ? coexistence.is_on_biz_app : null,
+    webhook_configuration: hook && typeof hook === 'object' ? (hook as MetaPhoneRegistration['webhook_configuration']) : null,
+  }
 }
 
 export type AppSecretOwnership = 'owner' | 'not_owner' | 'unknown'
@@ -433,6 +484,9 @@ async function postToMessagesEndpoint(
   accessToken: string,
   body: Record<string, unknown>,
 ): Promise<Response> {
+  // KareOps Connect: manual testing mode allowlist. Every send helper in
+  // this file reaches Meta through here; a refusal throws before fetch.
+  assertManualTestingSend(body)
   const url = `${META_API_BASE}/${phoneNumberId}/messages`
   const response = await fetch(url, {
     method: 'POST',

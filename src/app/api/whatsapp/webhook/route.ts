@@ -27,6 +27,7 @@ import { readCappedBody } from '@/lib/whatsapp/webhook-body'
 import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations/engine'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
+import { ECHO_FIELD, handleMessageEchoes, type EchoChangeValue } from '@/lib/sdc/message-echoes'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 // KareOps Connect (SDC W7): inbound STOP/START consent keywords.
 import { applyInboundConsentKeyword } from '@/lib/sdc/consent'
@@ -357,6 +358,22 @@ async function processWebhook(
 
       const value = change.value
 
+      // KareOps Connect (SDC 3B): messages the business sent from the
+      // WhatsApp Business app (coexistence). Recorded as outgoing rows
+      // only — never a customer message, never re-sent, nothing triggered.
+      if (change.field === ECHO_FIELD) {
+        await handleMessageEchoes(
+          {
+            db: supabaseAdmin(),
+            isSignedByAccountApp: (config) => isSignedByAccountApp(supabaseAdmin(), config, signer),
+            findOrCreateContact,
+            findOrCreateConversation,
+          },
+          { wabaId: entry.id, value: value as unknown as EchoChangeValue },
+        )
+        continue
+      }
+
       // Handle status updates
       if (value.statuses) {
         const statusAccountId = await resolveAccountForPhoneNumber(
@@ -510,6 +527,18 @@ async function handleStatusUpdate(
         ...(failure ? { error_code: failure.code, error_title: failure.title } : {}),
       }
     )
+    // KareOps Connect (SDC Phase 5): API sends with an Idempotency-Key only.
+    if (advanced.sdc_client_reference) {
+      await dispatchWebhookEvent(supabaseAdmin(), accountId, 'sdc.message.status_updated', {
+        client_reference: advanced.sdc_client_reference,
+        message_id: advanced.id,
+        whatsapp_message_id: status.id,
+        conversation_id: advanced.conversation_id,
+        status: status.status,
+        status_at: metaTimestampToIso(status.timestamp),
+        ...(failure ? { error_code: failure.code } : {}),
+      })
+    }
   }
 }
 

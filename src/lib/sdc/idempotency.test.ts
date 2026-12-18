@@ -155,6 +155,32 @@ describe('runReservedSend', () => {
     expect(retry.kind).toBe('replay');
   });
 
+  // SDC Phase 4B: the dental dispatcher recorded only "refused" for a Meta 4xx.
+  it('passes on WhatsApp\'s error identifiers for a Meta 4xx, without Meta\'s text', async () => {
+    const { db, tables } = fakeDb();
+    const reservation = await claim(db);
+    const response = await runReservedSend(db, reservation, async () => {
+      throw new SendMessageError('meta_error', 'Meta API error: (#131030) Recipient phone number not in allowed list', 502, {
+        cause: new MetaApiError('(#131030) Recipient phone number not in allowed list', {
+          httpStatus: 400, code: 131030, subcode: null, fbtraceId: 'AbC_12-x',
+        }),
+      });
+    });
+    expect(response.status).toBe(502);
+    const body = await response.json();
+    expect(body.error.code).toBe('meta_error');
+    expect(body.error.meta).toEqual({ code: 131030, subcode: null, fbtrace_id: 'AbC_12-x' });
+    expect(tables.sdc_send_reservations[0]).toMatchObject({ status: 'failed', error_code: 'meta_error', error_status: 502 });
+    expect(tables.sdc_send_reservations[0].error_message).toContain('[meta_code=131030 meta_subcode=- fbtrace_id=AbC_12-x]');
+  });
+
+  it('drops a malformed Meta trace id', () => {
+    const outcome = classifySendError(new SendMessageError('meta_error', 'x', 502, {
+      cause: new MetaApiError('x', { httpStatus: 400, code: 100, fbtraceId: 'bad trace <id>' }),
+    }));
+    expect(outcome).toMatchObject({ outcome: 'failed', meta: { code: 100, subcode: null, fbtrace_id: null } });
+  });
+
   it('marks Meta-accepted but unstored sends as sent', async () => {
     const { db, tables } = fakeDb();
     const reservation = await claim(db);

@@ -2208,7 +2208,15 @@
       "saving": "Saving...",
       "saveFailed": "Couldn't save the reply time target",
       "saveSuccess": "Reply time target updated",
-      "loadFailed": "Couldn't load the reply time target"
+      "loadFailed": "Couldn't load the reply time target",
+      "notifications": {
+        "title": "Notification preferences",
+        "description": "Play a sound when a new WhatsApp message arrives or a message is synchronized from the WhatsApp Business app.",
+        "soundLabel": "Notification sound",
+        "soundDesc": "Applies to you in this workspace, in this browser. The browser allows sound after you click or type once on the page.",
+        "playTest": "Play test sound",
+        "soundUnavailable": "This browser could not play the sound."
+      }
     },
     "aiConfig": {
       "title": "Agent setup",

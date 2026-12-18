@@ -31,6 +31,9 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Switch } from '@/components/ui/switch';
 import { SettingsPanelHead } from './settings-panel-head';
+import { WhatsAppReadiness } from '@/components/sdc/whatsapp-readiness';
+import { useKareOpsPolicy } from '@/hooks/use-kareops-policy';
+import type { ReadinessProbe } from '@/lib/sdc/whatsapp-readiness';
 import {
   Accordion,
   AccordionItem,
@@ -138,7 +141,11 @@ export function WhatsAppConfig() {
     last_registration_error?: string | null;
     registered_at?: string | null;
     subscribed_apps_at?: string | null;
+    meta_registration?: ReadinessProbe['meta_registration'];
   };
+  // KareOps Connect: in manual testing mode saving never registers or
+  // subscribes, so the upstream "save again" hints would be dead ends.
+  const manualTesting = useKareOpsPolicy().view?.manual_testing?.enabled === true;
   const [registrationProbe, setRegistrationProbe] =
     useState<RegistrationProbe | null>(null);
 
@@ -643,7 +650,9 @@ export function WhatsAppConfig() {
               }
             >
               {wabaSubscription.subscribed === false
-                ? t('wabaNotSubscribed')
+                ? manualTesting
+                  ? 'Meta reports this WABA is not subscribed to this app, so no webhooks reach it. Manual testing mode will not subscribe it: do that in Meta, then click Verify with Meta.'
+                  : t('wabaNotSubscribed')
                 : wabaSubscription.subscribed === true
                   ? t('wabaSubscribed')
                   : wabaSubscription.error}
@@ -717,7 +726,11 @@ export function WhatsAppConfig() {
                   . {t('retryHint')}
                 </>
               ) : (
-                <>{t('noRegistrationHint')}</>
+                <>
+                  {manualTesting
+                    ? 'No /register call or signed inbound event has been recorded by this deployment. Manual testing mode does not register numbers (a coexistence number keeps its existing registration). Click Verify with Meta to see what Meta reports; this clears by itself when the first signed inbound message arrives.'
+                    : t('noRegistrationHint')}
+                </>
               )}
             </AlertDescription>
 
@@ -750,6 +763,7 @@ export function WhatsAppConfig() {
                     ))}
                   </ul>
                 )}
+                <WhatsAppReadiness probe={registrationProbe} webhookUrl={webhookUrl} manualTesting={manualTesting} />
               </div>
             )}
           </Alert>

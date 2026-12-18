@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
+import { automationSuspended } from '@/lib/sdc/testing-mode'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import {
   claimPendingExecution,
@@ -34,6 +35,9 @@ export async function GET(request: Request) {
   ) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+
+  // KareOps Connect: automated messaging off (lock or testing mode) leaves due work untouched.
+  if (automationSuspended('automation_cron')) return NextResponse.json({ suspended: 'automated_messaging_off' })
 
   // Close out wait_for_reply runs whose 24h reply window lapsed. The
   // webhook already refuses to resume them; this just settles their

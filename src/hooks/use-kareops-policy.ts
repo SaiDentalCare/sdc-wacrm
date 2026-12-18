@@ -13,6 +13,10 @@ export interface KareOpsPolicyView {
   defaults: { marketing_enabled: boolean; outbound_media_enabled: boolean; external_ai_enabled: boolean };
   updated_at: string | null;
   can_manage: boolean;
+  /** Deployment-level manual testing mode (KAREOPS_MANUAL_TESTING). */
+  manual_testing?: { enabled: boolean; recipients: string[] };
+  /** Automations, flows and AI auto-replies may run (KAREOPS_AUTOMATED_MESSAGING). */
+  automated_messaging?: { enabled: boolean };
 }
 
 let cached: KareOpsPolicyView | null = null;

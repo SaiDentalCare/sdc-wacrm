@@ -23,7 +23,8 @@
 //       "params": ["A123"] | { "body": [...] }   // array = positional body; object = structured
 //     },
 //     "reply_to_message_id": "<uuid>",       // optional, must be in the same conversation
-//     "name": "Jane Doe"                     // optional, names a newly-created contact
+//     "name": "Jane Doe",                    // optional, names a newly-created contact
+//     "contact_id": "<uuid>"                 // optional (SDC): send only to this EXISTING contact
 //   }
 //
 // Response (201):
@@ -56,6 +57,12 @@ import {
   type SendTracking,
   type SentResult,
 } from '@/lib/sdc/idempotency';
+import {
+  assertExistingContactForSend,
+  assertPublicTemplateAllowed,
+  assertResolvedContact,
+  parseContactIdField,
+} from '@/lib/sdc/public-send-guards';
 
 export async function POST(request: Request) {
   try {
@@ -111,6 +118,23 @@ export async function POST(request: Request) {
       interactivePayload,
     });
 
+    // KareOps Connect (SDC Phase 4): with `contact_id` the send goes only to
+    // that existing contact. Checked before anything is reserved or created.
+    const contactId = parseContactIdField(body.contact_id);
+    if (contactId) await assertExistingContactForSend(ctx.supabase, ctx.accountId, contactId, to);
+
+    // KareOps Connect (SDC Phase 4A): the public API sends only approved
+    // utility templates without media headers, whatever the caller checked.
+    // Refused before anything is reserved, so the refusal is definite.
+    if (type === 'template') {
+      await assertPublicTemplateAllowed(
+        ctx.supabase,
+        ctx.accountId,
+        typeof template?.name === 'string' ? template.name : '',
+        typeof template?.language === 'string' ? template.language : null,
+      );
+    }
+
     // KareOps Connect (SDC W1): reserve the Idempotency-Key, if any, before
     // a contact is created or anything is sent.
     const idempotencyKey = parseIdempotencyKey(request.headers.get('idempotency-key'));
@@ -131,6 +155,7 @@ export async function POST(request: Request) {
       to,
       typeof body.name === 'string' ? body.name : null
     );
+    if (contactId) assertResolvedContact(contactId, resolved);
     track({
       conversationId: resolved.conversationId,
       contactId: resolved.contactId,

@@ -117,8 +117,34 @@ export function hashMaterial(material: Record<string, unknown>): string {
   return createHash('sha256').update(JSON.stringify(canonical(material))).digest('hex');
 }
 
+/**
+ * WhatsApp's identifiers for a refused send (SDC Phase 4B): numeric code and
+ * subcode and the fbtrace_id Meta support asks for. Identifiers only, so a
+ * caller can diagnose a refusal without Meta's message text.
+ */
+export interface MetaErrorDetail {
+  code: number | null;
+  subcode: number | null;
+  fbtrace_id: string | null;
+}
+
+const TRACE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+export function metaErrorDetail(err: MetaApiError): MetaErrorDetail {
+  return {
+    code: Number.isInteger(err.code) ? err.code : null,
+    subcode: Number.isInteger(err.subcode) ? err.subcode : null,
+    fbtrace_id: err.fbtraceId && TRACE_ID.test(err.fbtraceId) ? err.fbtraceId : null,
+  };
+}
+
+/** `[meta_code=131030 meta_subcode=- fbtrace_id=Abc]`: kept in the reservation's error_message for diagnosis. */
+export function metaSuffix(meta: MetaErrorDetail): string {
+  return `[meta_code=${meta.code ?? '-'} meta_subcode=${meta.subcode ?? '-'} fbtrace_id=${meta.fbtrace_id ?? '-'}]`;
+}
+
 export type SendOutcome =
-  | { outcome: 'failed'; code: string; status: number; message: string }
+  | { outcome: 'failed'; code: string; status: number; message: string; meta?: MetaErrorDetail }
   | { outcome: 'unknown'; code: string; message: string }
   | { outcome: 'sent_unpersisted'; whatsappMessageId: string; code: string; status: number; message: string };
 
@@ -144,7 +170,7 @@ export function classifySendError(err: unknown): SendOutcome {
     if (err.code === 'meta_error') {
       const cause = err.cause;
       if (cause instanceof MetaApiError && cause.httpStatus >= 400 && cause.httpStatus < 500) {
-        return { outcome: 'failed', code: err.code, status: err.status, message: err.message };
+        return { outcome: 'failed', code: err.code, status: err.status, message: err.message, meta: metaErrorDetail(cause) };
       }
       return { outcome: 'unknown', code: 'outcome_unknown', message: 'Meta did not give a definite answer.' };
     }
@@ -383,7 +409,7 @@ export interface SentResult {
 export type ReservedOutcome =
   | { kind: 'sent'; result: SentResult }
   | { kind: 'sent_unpersisted'; code: string; status: number; message: string }
-  | { kind: 'failed'; code: string; status: number; message: string }
+  | { kind: 'failed'; code: string; status: number; message: string; meta?: MetaErrorDetail }
   | { kind: 'unknown' };
 
 /** v1 adapter over executeReserved. */
@@ -398,6 +424,15 @@ export async function runReservedSend(
       return ok(outcome.result, 201);
     case 'unknown':
       return fail('outcome_unknown', UNKNOWN_MESSAGE, 502);
+    case 'failed':
+      // SDC Phase 4B: a WhatsApp refusal carries Meta's identifiers (`error.meta`).
+      if (outcome.meta) {
+        return NextResponse.json(
+          { error: { code: outcome.code, message: outcome.message, meta: outcome.meta } },
+          { status: outcome.status },
+        );
+      }
+      return fail(outcome.code, outcome.message, outcome.status);
     default:
       return fail(outcome.code, outcome.message, outcome.status);
   }
@@ -444,9 +479,9 @@ export async function executeReserved(
         ...context(),
         error_code: outcome.code,
         error_status: outcome.status,
-        error_message: outcome.message,
+        error_message: outcome.meta ? `${outcome.message} ${metaSuffix(outcome.meta)}` : outcome.message,
       });
-      return { kind: 'failed', code: outcome.code, status: outcome.status, message: outcome.message };
+      return { kind: 'failed', code: outcome.code, status: outcome.status, message: outcome.message, ...(outcome.meta ? { meta: outcome.meta } : {}) };
     }
     console.error('[kareops] send outcome unknown; not retrying:', err instanceof Error ? err.name : 'unknown');
     await settle(db, reservation, { status: 'unknown', ...context(), error_code: outcome.code, error_message: outcome.message });

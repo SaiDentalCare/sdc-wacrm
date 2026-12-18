@@ -2,9 +2,12 @@ import { NextResponse } from 'next/server'
 import { getSessionUser, resolveProfileAccountId } from '@/lib/auth/session-user'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import {
+  getPhoneRegistration,
   getSubscribedApps,
   verifyPhoneNumber,
+  type MetaPhoneRegistration,
 } from '@/lib/whatsapp/meta-api'
+import { appSubscriptionState } from '@/lib/whatsapp/waba-pairing'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
 
@@ -84,14 +87,25 @@ export async function GET() {
     token_decryptable: boolean
     phone_metadata_ok: boolean
     waba_subscribed_to_app: boolean | null
+    /** Any app at all is subscribed to the WABA (possibly not ours). */
+    waba_has_any_app: boolean | null
+    /** META_APP_ID is among the subscribed apps; null when it is not set. */
+    waba_app_id_match: boolean | null
+    /** Meta reports the number registered on the Cloud API (platform_type). */
+    registered_on_meta: boolean | null
+    /** registered_at: /register succeeded here, or a signed inbound webhook reached this deployment. */
     locally_marked_registered: boolean
   } = {
     config_exists: true,
     token_decryptable: true,
     phone_metadata_ok: false,
     waba_subscribed_to_app: null,
+    waba_has_any_app: null,
+    waba_app_id_match: null,
+    registered_on_meta: null,
     locally_marked_registered: config.registered_at != null,
   }
+  let metaRegistration: MetaPhoneRegistration | null = null
   const errors: string[] = []
 
   // 1. Phone metadata
@@ -101,6 +115,15 @@ export async function GET() {
       accessToken,
     })
     checks.phone_metadata_ok = true
+    // Read-only: Meta's own view of registration and webhook routing. A
+    // coexistence number registered elsewhere never sets registered_at
+    // here until a signed inbound webhook arrives.
+    metaRegistration = await getPhoneRegistration({
+      phoneNumberId: config.phone_number_id,
+      accessToken,
+    })
+    const platform = metaRegistration.platform_type?.toUpperCase() ?? null
+    checks.registered_on_meta = platform === null ? null : platform === 'CLOUD_API'
   } catch (err) {
     errors.push(
       t('whatsappConfig.phoneCheckFailed', { message: err instanceof Error ? err.message : String(err) }),
@@ -114,15 +137,18 @@ export async function GET() {
         wabaId: config.waba_id,
         accessToken,
       })
-      // Meta returns the apps subscribed to this WABA. If the list
-      // is non-empty, OUR app is in there (the access_token we used
-      // belongs to our app — Meta wouldn't return data for an app
-      // the token can't see). Treat any entry as success.
-      checks.waba_subscribed_to_app = subs.length > 0
-      if (!checks.waba_subscribed_to_app) {
+      // Meta lists every app subscribed to this WABA, not only ours.
+      // With META_APP_ID set, only that app counts as "this app".
+      const state = appSubscriptionState(subs, process.env.META_APP_ID)
+      checks.waba_has_any_app = state.subscribed
+      checks.waba_app_id_match = state.appIdMatch
+      checks.waba_subscribed_to_app = state.appIdMatch ?? state.subscribed
+      if (!state.subscribed) {
         errors.push(
           t('whatsappConfig.wabaNoApps'),
         )
+      } else if (state.appIdMatch === false) {
+        errors.push('The WABA is subscribed to a different Meta app, not the one in META_APP_ID, so its webhooks go to that app.')
       }
     } catch (err) {
       errors.push(
@@ -147,5 +173,7 @@ export async function GET() {
     last_registration_error: config.last_registration_error ?? null,
     registered_at: config.registered_at ?? null,
     subscribed_apps_at: config.subscribed_apps_at ?? null,
+    // Facts as Meta reports them; nothing here is written back.
+    meta_registration: metaRegistration,
   })
 }

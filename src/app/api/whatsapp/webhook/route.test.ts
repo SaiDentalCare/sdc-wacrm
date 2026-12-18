@@ -1355,6 +1355,29 @@ describe('status webhook: scoped to the receiving number', () => {
     ])
   })
 
+  it('also dispatches sdc.message.status_updated, with the client reference, only for API sends with a key (SDC Phase 5)', async () => {
+    h.applyMessageStatus.mockResolvedValue([
+      { id: 'm1', conversation_id: 'conv-9', sdc_client_reference: 'sdc:clinicA:comm1' },
+      { id: 'm2', conversation_id: 'conv-9', sdc_client_reference: null },
+    ])
+
+    await runStatusWebhook(DELIVERED)
+
+    const events = h.dispatchWebhookEvent.mock.calls.map((call) => call[2])
+    expect(events).toEqual(['message.status_updated', 'sdc.message.status_updated', 'message.status_updated'])
+    expect(h.dispatchWebhookEvent.mock.calls[1].slice(1)).toEqual([
+      'acc-1',
+      'sdc.message.status_updated',
+      expect.objectContaining({
+        client_reference: 'sdc:clinicA:comm1',
+        message_id: 'm1',
+        whatsapp_message_id: 'wamid.OUT1',
+        conversation_id: 'conv-9',
+        status: 'delivered',
+      }),
+    ])
+  })
+
   it('dispatches nothing when the status was stale and moved no row', async () => {
     await runStatusWebhook(DELIVERED)
     expect(h.dispatchWebhookEvent).not.toHaveBeenCalled()

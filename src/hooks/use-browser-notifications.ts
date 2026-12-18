@@ -4,7 +4,21 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { createClient } from "@/lib/supabase/client";
+import { useAuth } from "@/hooks/use-auth";
 import type { Message } from "@/types";
+import { createChimePlayer, type ChimePlayer } from "@/lib/notifications/chime";
+import {
+  SOUND_CLAIM_SETTLE_MS,
+  SOUND_THROTTLE_MS,
+  confirmSoundClaim,
+  notificationSoundStorage,
+  readSoundPref,
+  shouldPlaySound,
+  soundClaimKey,
+  soundPrefKey,
+  subscribeSoundPref,
+  tryClaimSound,
+} from "@/lib/notifications/notification-sound";
 import {
   DEFAULT_NOTIFICATION_LABELS,
   buildNotificationContent,
@@ -33,6 +47,23 @@ export function useBrowserNotifyPref(): boolean {
 }
 
 /**
+ * KareOps Connect: the notification-sound preference of the signed-in
+ * user in the current workspace (on by default; localStorage). Live
+ * across this tab and other tabs. False until user and workspace are known.
+ */
+export function useNotificationSoundPref(): boolean {
+  const { user, accountId } = useAuth();
+  const key = soundPrefKey(user?.id, accountId);
+  return useSyncExternalStore(
+    subscribeSoundPref,
+    () => readSoundPref(key),
+    serverSnapshot,
+  );
+}
+
+const SOUND_GESTURES = ["pointerdown", "keydown", "touchstart"] as const;
+
+/**
  * Desktop notifications for new inbound customer messages. Mount ONCE
  * per signed-in dashboard tab (the dashboard shell does this via
  * <BrowserNotificationsListener />) so alerts fire on any page.
@@ -51,6 +82,25 @@ export function useBrowserNotifyPref(): boolean {
 export function useBrowserNotifications(): void {
   const enabled = useBrowserNotifyPref();
   const router = useRouter();
+  // KareOps Connect: the notification sound shares this hook's one
+  // `messages` channel (no extra subscription). The channel is open while
+  // either feature is on; each feature reads its flag through a ref, so a
+  // toggle applies at once without re-subscribing.
+  const { user, accountId } = useAuth();
+  const userId = user?.id ?? null;
+  const soundEnabled = useNotificationSoundPref();
+  const browserActive = enabled && getNotificationPermission() !== "unsupported";
+  const listening = browserActive || soundEnabled;
+  const browserRef = useRef(browserActive);
+  const soundRef = useRef(soundEnabled);
+  useEffect(() => {
+    browserRef.current = browserActive;
+    soundRef.current = soundEnabled;
+  });
+  const playerRef = useRef<ChimePlayer | null>(null);
+  const soundSeenRef = useRef<Map<string, number>>(new Map());
+  const lastSoundAtRef = useRef(0);
+  const tabIdRef = useRef<string>("");
   const t = useTranslations("Settings.browserNotifications.labels");
 
   // Translated labels, read inside the async Realtime callback. Kept in
@@ -73,12 +123,54 @@ export function useBrowserNotifications(): void {
   // pruned by shouldNotifyForMessage.
   const seenRef = useRef<Map<string, number>>(new Map());
 
+  // Sound player for this user and workspace. Audio starts only after a
+  // gesture in this tab (browser autoplay rules); until then this tab
+  // stays silent and another unlocked tab plays instead. Torn down on
+  // sign-out, workspace change or when the preference is turned off.
   useEffect(() => {
-    if (!enabled) return;
-    if (getNotificationPermission() === "unsupported") return;
+    if (!soundEnabled || !userId || !accountId) return;
+    const player = createChimePlayer();
+    playerRef.current = player;
+    soundSeenRef.current = new Map();
+    const onGesture = () => {
+      void player.unlock().then((ready) => {
+        if (ready) for (const type of SOUND_GESTURES) window.removeEventListener(type, onGesture, true);
+      });
+    };
+    for (const type of SOUND_GESTURES) window.addEventListener(type, onGesture, { capture: true, passive: true });
+    return () => {
+      for (const type of SOUND_GESTURES) window.removeEventListener(type, onGesture, true);
+      if (playerRef.current === player) playerRef.current = null;
+      player.dispose();
+    };
+  }, [soundEnabled, userId, accountId]);
+
+  useEffect(() => {
+    if (!listening) return;
 
     const supabase = createClient();
     let cancelled = false;
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    if (!tabIdRef.current) tabIdRef.current = Math.random().toString(36).slice(2);
+    const claimKey = soundClaimKey(userId, accountId);
+
+    const playSound = (msg: Message) => {
+      const player = playerRef.current;
+      if (!player || !player.isReady()) return;
+      if (!shouldPlaySound(msg, { seen: soundSeenRef.current })) return;
+      const now = Date.now();
+      if (now - lastSoundAtRef.current < SOUND_THROTTLE_MS) return;
+      const storage = notificationSoundStorage();
+      const claim = { id: msg.id, tab: tabIdRef.current, at: now };
+      if (!tryClaimSound(storage, claimKey, claim)) return;
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        if (cancelled || !soundRef.current) return;
+        if (!confirmSoundClaim(storage, claimKey, claim)) return;
+        if (playerRef.current?.play()) lastSoundAtRef.current = Date.now();
+      }, SOUND_CLAIM_SETTLE_MS + Math.floor(Math.random() * 40));
+      timers.add(timer);
+    };
 
     const notify = async (msg: Message) => {
       // One small select to put the contact's name in the title. A
@@ -125,10 +217,11 @@ export function useBrowserNotifications(): void {
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "messages" },
         (payload) => {
+          const msg = payload.new as Message;
+          if (soundRef.current) playSound(msg);
           // Re-check every time: the user can revoke permission in the
           // browser without the preference flipping.
-          if (getNotificationPermission() !== "granted") return;
-          const msg = payload.new as Message;
+          if (!browserRef.current || getNotificationPermission() !== "granted") return;
           const shouldNotify = shouldNotifyForMessage(msg, {
             documentVisible: document.visibilityState === "visible",
             viewingConversationId: viewedConversationFromLocation(
@@ -145,7 +238,9 @@ export function useBrowserNotifications(): void {
 
     return () => {
       cancelled = true;
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
       supabase.removeChannel(channel);
     };
-  }, [enabled, router]);
+  }, [listening, router, userId, accountId]);
 }

@@ -2208,7 +2208,15 @@
       "saving": "Guardando...",
       "saveFailed": "No se pudo guardar el objetivo de tiempo de respuesta",
       "saveSuccess": "Objetivo de tiempo de respuesta actualizado",
-      "loadFailed": "No se pudo cargar el objetivo de tiempo de respuesta"
+      "loadFailed": "No se pudo cargar el objetivo de tiempo de respuesta",
+      "notifications": {
+        "title": "Preferencias de notificación",
+        "description": "Reproduce un sonido cuando llega un nuevo mensaje de WhatsApp o se sincroniza un mensaje desde la app WhatsApp Business.",
+        "soundLabel": "Sonido de notificación",
+        "soundDesc": "Se aplica a ti en este espacio de trabajo, en este navegador. El navegador permite el sonido después de que hagas clic o escribas una vez en la página.",
+        "playTest": "Reproducir sonido de prueba",
+        "soundUnavailable": "Este navegador no pudo reproducir el sonido."
+      }
     },
     "aiConfig": {
       "title": "Configuración del agente",

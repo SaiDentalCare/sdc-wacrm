@@ -39,6 +39,7 @@ import {
   type TemplateMessageHeader,
 } from "@/lib/whatsapp/template-message-view";
 import { useTranslations } from "next-intl";
+import { BusinessAppBadge } from "@/components/sdc/business-app-badge";
 
 interface MessageBubbleProps {
   message: Message;
@@ -427,6 +428,8 @@ export function MessageBubble({
               (always outbound, so it sits on the primary fill). Lets
               agents tell an AI reply from their own / a Flow's at a
               glance. */}
+          {/* KareOps Connect: sent from the WhatsApp Business app. */}
+          {message.sdc_origin === "business_app" && <BusinessAppBadge />}
           {message.ai_generated && (
             <span
               className="inline-flex items-center gap-0.5 rounded-full bg-primary-foreground/20 px-1.5 py-px text-[9px] font-semibold uppercase leading-none tracking-wide text-primary-foreground"

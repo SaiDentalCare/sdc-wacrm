@@ -42,6 +42,7 @@ import {
 import { decideFallback, resolveFallbackPolicy } from "./fallback";
 import { addContactTagAndDispatch } from "@/lib/contacts/tag-events";
 import { removeContactTag } from "@/lib/contacts/tag-write";
+import { automationSuspended } from "@/lib/sdc/testing-mode";
 import { checkRunTimeout, markRunTimedOut, type RunTimeoutCheck } from "./timeout";
 import {
   type CollectInputNodeConfig,
@@ -988,6 +989,8 @@ async function closeActiveRun(
 export async function dispatchInboundToFlows(
   input: DispatchInboundInput & { isFirstInboundMessage: boolean },
 ): Promise<DispatchInboundResult> {
+  // KareOps Connect: manual testing mode never starts or advances flows.
+  if (automationSuspended("flow")) return { consumed: false, outcome: "no_match" };
   const db = supabaseAdmin();
   let ownedRunId: string | null = null;
   try {

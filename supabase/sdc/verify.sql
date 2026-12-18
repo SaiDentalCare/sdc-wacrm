@@ -81,6 +81,14 @@ checks(item, ok, detail) AS (
                     AND column_name = 'sdc_client_reference')
      AND to_regclass('public.idx_messages_sdc_client_reference') IS NOT NULL, NULL
   UNION ALL
+  SELECT 'messages.sdc_origin + check + server-only trigger (sdc_005)',
+         EXISTS (SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = 'public' AND table_name = 'messages'
+                    AND column_name = 'sdc_origin')
+     AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'messages_sdc_origin_check' AND convalidated)
+     AND EXISTS (SELECT 1 FROM pg_trigger
+                  WHERE tgrelid = 'public.messages'::regclass AND tgname = 'sdc_guard_message_origin' AND NOT tgisinternal), NULL
+  UNION ALL
   SELECT 'consent evidence columns',
          (SELECT count(*) = 4 FROM information_schema.columns
            WHERE table_schema = 'public' AND table_name = 'sdc_contact_consent_events'

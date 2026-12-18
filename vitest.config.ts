@@ -16,6 +16,9 @@ export default defineConfig({
       ENCRYPTION_KEY:
         "0000000000000000000000000000000000000000000000000000000000000000",
       META_APP_SECRET: "test-meta-app-secret",
+      // KareOps Connect: deployments keep automated messaging off unless
+      // enabled; upstream engine suites test it switched on.
+      KAREOPS_AUTOMATED_MESSAGING: "enabled",
     },
     clearMocks: true,
     // KareOps Connect: upstream-equivalent policy/consent stubs for upstream suites.

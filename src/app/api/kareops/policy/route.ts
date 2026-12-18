@@ -22,6 +22,7 @@ import {
   policyDefaults,
   type KareOpsPolicyRow,
 } from '@/lib/sdc/policy';
+import { automatedMessagingEnabled, manualTestingMode } from '@/lib/sdc/testing-mode';
 
 const FIELDS = ['marketing_enabled', 'outbound_media_enabled', 'external_ai_enabled'] as const;
 
@@ -35,7 +36,16 @@ async function view(accountId: string) {
   const row = (data as KareOpsPolicyRow | null) ?? null;
   const effective = await getKareOpsPolicy(accountId);
   const defaults = policyDefaults();
+  const testing = manualTestingMode();
   return {
+    // Deployment setting (read-only here). Only the last four digits of
+    // each test number leave the server.
+    manual_testing: {
+      enabled: testing.enabled,
+      recipients: [...testing.recipients].map((d) => `•••${d.slice(-4)}`),
+    },
+    // Deployment lock (KAREOPS_AUTOMATED_MESSAGING), independent of testing mode.
+    automated_messaging: { enabled: automatedMessagingEnabled() && !testing.enabled },
     effective: {
       marketing_enabled: effective.marketingEnabled,
       outbound_media_enabled: effective.outboundMediaEnabled,

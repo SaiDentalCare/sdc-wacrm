@@ -51,6 +51,7 @@ import {
 } from '@/lib/whatsapp/template-body';
 // KareOps Connect (SDC W3/W5/W7): clinic policy, consent and log redaction.
 import { assertMessageAllowed, KareOpsPolicyError } from '@/lib/sdc/policy';
+import { assertTestRecipient } from '@/lib/sdc/testing-mode';
 import { assertContactCanReceive } from '@/lib/sdc/consent';
 import { redactPhone } from '@/lib/sdc/redact';
 
@@ -364,6 +365,8 @@ export async function sendMessageToConversation(
   try {
     await assertContactCanReceive(accountId, contact.id);
     await assertMessageAllowed(accountId, { messageType, template: templateRow });
+    // Manual testing mode: only allowlisted numbers (a BSUID never matches).
+    assertTestRecipient(hasValidPhone ? sanitizedPhone : '');
   } catch (err) {
     if (err instanceof KareOpsPolicyError) {
       throw new SendMessageError(err.code, err.message, err.status);
@@ -470,6 +473,10 @@ export async function sendMessageToConversation(
 
     if (lastError) throw lastError;
   } catch (err) {
+    // Refused before fetch (manual testing mode): definitely not sent.
+    if (err instanceof KareOpsPolicyError) {
+      throw new SendMessageError(err.code, err.message, err.status);
+    }
     const message =
       err instanceof Error ? err.message : 'Unknown Meta API error';
     console.error('[send-message] Meta send failed for all variants:', message);

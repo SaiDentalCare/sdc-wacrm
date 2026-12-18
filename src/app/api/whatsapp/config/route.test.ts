@@ -205,6 +205,35 @@ describe('POST /api/whatsapp/config', () => {
   })
 })
 
+describe('POST /api/whatsapp/config in KareOps manual testing mode', () => {
+  it('refuses a PIN so the borrowed number is never re-registered', async () => {
+    vi.stubEnv('KAREOPS_MANUAL_TESTING', 'on')
+    try {
+      const res = await saveConfig()
+      expect(res.status).toBe(409)
+      expect(await res.json()).toMatchObject({ code: 'registration_disabled_in_testing' })
+      expect(meta.registerPhoneNumber).not.toHaveBeenCalled()
+      expect(meta.subscribeWabaToApp).not.toHaveBeenCalled()
+      expect(configInserts).toHaveLength(0)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('saves without a PIN and leaves registration and app subscriptions untouched', async () => {
+    vi.stubEnv('KAREOPS_MANUAL_TESTING', 'on')
+    try {
+      const res = await saveConfig({ pin: '' })
+      expect(res.status).toBe(200)
+      expect(meta.registerPhoneNumber).not.toHaveBeenCalled()
+      expect(meta.subscribeWabaToApp).not.toHaveBeenCalled()
+      expect(configInserts).toHaveLength(1)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})
+
 describe('POST /api/whatsapp/config write path', () => {
   it('inserts a new config through the service role, never the caller session', async () => {
     const res = await saveConfig()

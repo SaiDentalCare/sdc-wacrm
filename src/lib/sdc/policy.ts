@@ -21,6 +21,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { supabaseAdmin } from '@/lib/flows/admin-client';
 
+import { isManualTesting, manualTestingRefusal } from './testing-mode';
+
 export interface KareOpsPolicy {
   marketingEnabled: boolean;
   outboundMediaEnabled: boolean;
@@ -48,7 +50,11 @@ export type KareOpsErrorCode =
   | 'external_ai_disabled'
   | 'template_unverified'
   | 'contact_opted_out'
-  | 'consent_unavailable';
+  | 'consent_unavailable'
+  | 'testing_recipient_not_allowed'
+  | 'testing_message_not_allowed'
+  | 'testing_template_not_allowed'
+  | 'automation_suspended';
 
 /** A refusal by clinic policy or patient consent. Never retryable as-is. */
 export class KareOpsPolicyError extends Error {
@@ -111,6 +117,8 @@ export async function getKareOpsPolicy(
   accountId: string,
   db: SupabaseClient = supabaseAdmin(),
 ): Promise<KareOpsPolicy> {
+  // Manual testing mode (testing-mode.ts) overrides every account row.
+  if (isManualTesting()) return RESTRICTED_POLICY;
   const hit = cache.get(accountId);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.policy;
   const startedAt = generation;
@@ -188,8 +196,9 @@ export function policyRefusal(
 /** Throws when the message kind or template is not allowed for the account. */
 export async function assertMessageAllowed(
   accountId: string,
-  message: { messageType: string; template?: TemplateLike | null },
+  message: { messageType: string; template?: (TemplateLike & { status?: string | null }) | null },
 ): Promise<void> {
-  const refusal = policyRefusal(await getKareOpsPolicy(accountId), message);
+  const refusal =
+    manualTestingRefusal(message) ?? policyRefusal(await getKareOpsPolicy(accountId), message);
   if (refusal) throw refusal;
 }

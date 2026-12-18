@@ -16,7 +16,7 @@ vi.mock('@/lib/webhooks/ssrf', () => ({
   isDeliverableUrl: vi.fn(async () => true),
 }));
 
-import { dispatchWebhookEvent, MAX_CONSECUTIVE_FAILURES } from './deliver';
+import { dispatchWebhookEvent, MAX_CONSECUTIVE_FAILURES, SDC_DELIVERY } from './deliver';
 import { isDeliverableUrl } from './ssrf';
 
 interface Row {
@@ -109,6 +109,54 @@ describe('dispatchWebhookEvent', () => {
       args: { endpoint_id: 'b', max_failures: MAX_CONSECUTIVE_FAILURES },
     });
     expect(calls.updates).toHaveLength(0);
+  });
+
+  it('keeps a single attempt for upstream events', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 503 } as Response);
+    vi.stubGlobal('fetch', fetchMock);
+    await dispatchWebhookEvent(makeDb([{ id: 'c', url: 'https://c.test/hook', secret: 's' }], emptyCalls()), 'acct-1', 'message.status_updated', {});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  describe('sdc.* events (SDC Phase 5): bounded retry', () => {
+    const saved = [...SDC_DELIVERY.delaysMs];
+    beforeEach(() => { SDC_DELIVERY.delaysMs = [0, 0]; });
+    afterEach(() => { SDC_DELIVERY.delaysMs = saved; });
+    const send = (calls: Calls) =>
+      dispatchWebhookEvent(makeDb([{ id: 'd', url: 'https://d.test/hook', secret: 's' }], calls), 'acct-1', 'sdc.message.status_updated', { client_reference: 'sdc:k' });
+
+    it('retries a 5xx or network error with the same payload id, then succeeds', async () => {
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce({ ok: false, status: 503 } as Response)
+        .mockRejectedValueOnce(new TypeError('fetch failed'))
+        .mockResolvedValueOnce({ ok: true, status: 200 } as Response);
+      vi.stubGlobal('fetch', fetchMock);
+      const calls = emptyCalls();
+      await send(calls);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      const ids = fetchMock.mock.calls.map(([, opts]) => JSON.parse(opts.body).id);
+      expect(new Set(ids).size).toBe(1);
+      expect(calls.rpcs).toHaveLength(0);
+      expect(calls.updates[0]).toMatchObject({ id: 'd', payload: { failure_count: 0 } });
+    });
+
+    it('stops after three attempts and records one failure', async () => {
+      const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 500 } as Response);
+      vi.stubGlobal('fetch', fetchMock);
+      const calls = emptyCalls();
+      await send(calls);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(calls.rpcs).toHaveLength(1);
+    });
+
+    it('never retries a 4xx (a refused signature or a bad endpoint)', async () => {
+      const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 401 } as Response);
+      vi.stubGlobal('fetch', fetchMock);
+      const calls = emptyCalls();
+      await send(calls);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(calls.rpcs).toHaveLength(1);
+    });
   });
 
   it('blocks a non-public target (SSRF guard) without fetching', async () => {

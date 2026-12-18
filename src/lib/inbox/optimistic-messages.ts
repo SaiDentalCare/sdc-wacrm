@@ -1,4 +1,4 @@
-import type { Message } from "@/types";
+import type { Conversation, Message } from "@/types";
 
 export const TEMP_MESSAGE_PREFIX = "temp-";
 export const RESYNC_MATCH_WINDOW_MS = 2 * 60_000;
@@ -25,6 +25,8 @@ function isPendingTemp(message: Message): boolean {
 function sameOutgoingContent(temp: Message, row: Message): boolean {
   return (
     row.sender_type === "agent" &&
+    // KareOps Connect: a WhatsApp Business app echo is never this tab's send.
+    row.sdc_origin !== "business_app" &&
     temp.sender_type === row.sender_type &&
     temp.conversation_id === row.conversation_id &&
     temp.content_type === row.content_type &&
@@ -39,7 +41,14 @@ export function applyRealtimeInsert(prev: Message[], row: Message): Message[] {
   );
   const withoutMatchedTemp =
     tempIndex >= 0 ? prev.filter((_, i) => i !== tempIndex) : prev;
-  return [...withoutMatchedTemp, row];
+  // KareOps Connect: a row that arrives late (e.g. a WhatsApp Business app
+  // echo) goes before any later-timestamped message instead of the end.
+  const at = createdAtMs(row);
+  const later = Number.isFinite(at)
+    ? withoutMatchedTemp.findIndex((m) => !isTempMessage(m) && createdAtMs(m) > at)
+    : -1;
+  if (later < 0) return [...withoutMatchedTemp, row];
+  return [...withoutMatchedTemp.slice(0, later), row, ...withoutMatchedTemp.slice(later)];
 }
 
 export function confirmedSendUpdate(response: unknown): Partial<Message> {
@@ -109,4 +118,23 @@ export function prependOlderMessages(prev: Message[], older: Message[]): Message
   const known = new Set(prev.map((m) => m.id));
   const fresh = older.filter((m) => !known.has(m.id));
   return fresh.length === 0 ? prev : [...fresh, ...prev];
+}
+
+/**
+ * KareOps Connect: the conversation-list fields a Realtime message INSERT
+ * changes. An older row arriving late (e.g. a WhatsApp Business app echo)
+ * never replaces a newer preview, and only customer messages count as
+ * unread (the server bumps unread_count for inbound messages only).
+ */
+export function previewAfterRealtimeInsert(
+  c: Pick<Conversation, "last_message_text" | "last_message_at" | "unread_count">,
+  row: Pick<Message, "content_text" | "created_at" | "sender_type">,
+  isActive: boolean,
+): Pick<Conversation, "last_message_text" | "last_message_at" | "unread_count"> {
+  const newer = !c.last_message_at || row.created_at >= c.last_message_at;
+  return {
+    last_message_text: newer ? (row.content_text ?? "") : c.last_message_text,
+    last_message_at: newer ? row.created_at : c.last_message_at,
+    unread_count: isActive ? 0 : row.sender_type === "customer" ? c.unread_count + 1 : c.unread_count,
+  };
 }

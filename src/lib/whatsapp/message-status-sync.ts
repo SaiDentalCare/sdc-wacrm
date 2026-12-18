@@ -22,6 +22,8 @@ export interface IncomingMessageStatus {
 export interface AdvancedMessage {
   id: string
   conversation_id: string
+  /** KareOps Connect (SDC Phase 5): the API Idempotency-Key the message was sent under, if any. */
+  sdc_client_reference?: string | null
 }
 
 interface AccountMessage extends AdvancedMessage {
@@ -78,7 +80,7 @@ async function advanceMessages(
     .update(patch)
     .in('id', ids)
     .in('status', statusesAdvanceableTo(status))
-    .select('id, conversation_id')
+    .select('id, conversation_id, sdc_client_reference')
 
   if (error) {
     console.error('[message-status] status update failed:', error.message)

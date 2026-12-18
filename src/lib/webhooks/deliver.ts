@@ -25,7 +25,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { buildSignatureHeader } from '@/lib/webhooks/sign';
 import { isDeliverableUrl } from '@/lib/webhooks/ssrf';
-import { pinnedFetch } from '@/lib/webhooks/pinned-fetch';
+import { isBlockedDestinationError, pinnedFetch } from '@/lib/webhooks/pinned-fetch';
 import type { WebhookEvent } from '@/lib/webhooks/events';
 
 /** Per-endpoint HTTP timeout. Kept short — this runs in `after()`. */
@@ -33,6 +33,19 @@ export const DELIVERY_TIMEOUT_MS = 5000;
 
 /** Auto-disable an endpoint after this many consecutive failures. */
 export const MAX_CONSECUTIVE_FAILURES = 15;
+
+/**
+ * KareOps Connect (SDC Phase 5): `sdc.*` events get a short, bounded retry
+ * (3 attempts, 1 s then 4 s apart) on a network error, timeout, 429 or 5xx.
+ * The payload, and so its `id`, is identical on every attempt, so the
+ * receiver dedupes; each attempt is signed with a fresh timestamp. Other
+ * events keep the single attempt above. A missed event is still possible:
+ * the receiver must reconcile.
+ */
+export const SDC_DELIVERY = { delaysMs: [1000, 4000] };
+
+const isRetryableStatus = (status: number) => status === 429 || status >= 500;
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface EndpointRow {
   id: string;
@@ -111,23 +124,39 @@ async function deliverOne(
     return;
   }
 
+  const delays = event.startsWith('sdc.') ? SDC_DELIVERY.delaysMs : [];
   try {
-    const res = await pinnedFetch(row.url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Wacrm-Event': event,
-        'X-Wacrm-Webhook-Id': row.id,
-        'X-Wacrm-Signature': buildSignatureHeader(payload, secret, tsSeconds),
-      },
-      body: payload,
-      // Do NOT follow redirects — a public URL could 3xx-bounce to an
-      // internal address, bypassing the SSRF check above. A 3xx is a
-      // misconfiguration; treat it as a failure.
-      redirect: 'manual',
-      signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
-    });
-    if (!res.ok) throw new Error(`endpoint responded ${res.status}`);
+    for (let attempt = 0; ; attempt += 1) {
+      let res: Response | null = null;
+      try {
+        res = await pinnedFetch(row.url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Wacrm-Event': event,
+            'X-Wacrm-Webhook-Id': row.id,
+            'X-Wacrm-Signature': buildSignatureHeader(
+              payload,
+              secret,
+              attempt === 0 ? tsSeconds : Math.floor(Date.now() / 1000)
+            ),
+          },
+          body: payload,
+          // Do NOT follow redirects — a public URL could 3xx-bounce to an
+          // internal address, bypassing the SSRF check above. A 3xx is a
+          // misconfiguration; treat it as a failure.
+          redirect: 'manual',
+          signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+        });
+      } catch (err) {
+        if (attempt >= delays.length || isBlockedDestinationError(err)) throw err;
+      }
+      if (res?.ok) break;
+      if (res && (!isRetryableStatus(res.status) || attempt >= delays.length)) {
+        throw new Error(`endpoint responded ${res.status}`);
+      }
+      await pause(delays[attempt]);
+    }
 
     // Success: clear the failure streak.
     await db

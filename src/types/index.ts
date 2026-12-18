@@ -275,6 +275,9 @@ export interface Message {
    * badge in the inbox. Migration 033.
    */
   ai_generated?: boolean;
+  /** KareOps Connect (sdc_005): 'business_app' = sent from the WhatsApp
+   *  Business app / a linked device and recorded from an echo webhook. */
+  sdc_origin?: 'cloud_api' | 'business_app' | null;
   /**
    * Meta's reason for a failed send, from the `failed` status webhook's
    * `errors[0]` (code / title / error_data.details). Only set when

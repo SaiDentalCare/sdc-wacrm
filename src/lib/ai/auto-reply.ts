@@ -1,3 +1,4 @@
+import { automationSuspended } from '@/lib/sdc/testing-mode'
 import { supabaseAdmin } from './admin-client'
 import { loadAiConfig } from './config'
 import { buildConversationContext } from './context'
@@ -50,6 +51,8 @@ interface DispatchArgs {
 export async function dispatchInboundToAiReply(
   args: DispatchArgs,
 ): Promise<void> {
+  // KareOps Connect: manual testing mode never sends AI replies.
+  if (automationSuspended('ai_reply')) return
   const {
     accountId,
     conversationId,

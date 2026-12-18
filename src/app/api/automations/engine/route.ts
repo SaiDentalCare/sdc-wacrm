@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { runAutomationsForTrigger } from '@/lib/automations/engine'
+import { automationSuspended } from '@/lib/sdc/testing-mode'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import type { AutomationTriggerType } from '@/types'
 
@@ -30,6 +31,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'trigger_type required' }, { status: 400 })
   }
 
+  if (automationSuspended('automation_manual')) {
+    return NextResponse.json({ error: 'Automated messaging is switched off for this deployment (KAREOPS_AUTOMATED_MESSAGING).', code: 'automation_suspended' }, { status: 409 })
+  }
   await runAutomationsForTrigger({
     accountId,
     triggerType: body.trigger_type as AutomationTriggerType,

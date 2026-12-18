@@ -2208,7 +2208,15 @@
       "saving": "Salvando...",
       "saveFailed": "Não foi possível salvar a meta de tempo de resposta",
       "saveSuccess": "Meta de tempo de resposta atualizada",
-      "loadFailed": "Não foi possível carregar a meta de tempo de resposta"
+      "loadFailed": "Não foi possível carregar a meta de tempo de resposta",
+      "notifications": {
+        "title": "Preferências de notificação",
+        "description": "Toca um som quando chega uma nova mensagem do WhatsApp ou quando uma mensagem é sincronizada a partir do app WhatsApp Business.",
+        "soundLabel": "Som de notificação",
+        "soundDesc": "Aplica-se a você neste espaço de trabalho, neste navegador. O navegador permite o som depois que você clicar ou digitar uma vez na página.",
+        "playTest": "Tocar som de teste",
+        "soundUnavailable": "Este navegador não conseguiu tocar o som."
+      }
     },
     "aiConfig": {
       "title": "Configuração do agente",

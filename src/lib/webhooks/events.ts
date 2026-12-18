@@ -14,6 +14,10 @@ export const WEBHOOK_EVENTS = [
   // KareOps Connect (SDC W7): STOP/START keyword consent changes.
   'contact.opted_out', // a contact sent STOP (or another opt-out keyword)
   'contact.opted_in', // a contact sent START (or another opt-in keyword)
+  // KareOps Connect (SDC Phase 5): status changes of messages sent through
+  // the API with an Idempotency-Key only, so the dental server never
+  // receives the inbox's own traffic.
+  'sdc.message.status_updated',
 ] as const;
 
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
@@ -26,6 +30,8 @@ export const WEBHOOK_EVENT_DESCRIPTIONS: Record<WebhookEvent, string> = {
   'conversation.created': 'A new conversation was opened',
   'contact.opted_out': 'A contact opted out of WhatsApp messages (STOP)',
   'contact.opted_in': 'A contact opted back in to WhatsApp messages (START)',
+  'sdc.message.status_updated':
+    'A message sent through the API with an Idempotency-Key changed delivery status',
 };
 
 /** Type-narrow an unknown value into a valid `WebhookEvent`. */

@@ -23,6 +23,7 @@ import {
   applyRealtimeInsert,
   mergeFetchedPage,
   prependOlderMessages,
+  previewAfterRealtimeInsert,
 } from "@/lib/inbox/optimistic-messages";
 
 // Remembers the agent's show/hide choice for the desktop contact panel
@@ -267,12 +268,11 @@ function InboxPageInner() {
               c.id === newMsg.conversation_id
                 ? {
                     ...c,
-                    last_message_text: newMsg.content_text ?? "",
-                    last_message_at: newMsg.created_at,
-                    unread_count:
-                      activeConversation?.id === newMsg.conversation_id
-                        ? 0
-                        : c.unread_count + 1,
+                    ...previewAfterRealtimeInsert(
+                      c,
+                      newMsg,
+                      activeConversation?.id === newMsg.conversation_id,
+                    ),
                   }
                 : c,
             ),

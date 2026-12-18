@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
+import { automationSuspended } from '@/lib/sdc/testing-mode'
 import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { checkRunTimeout, markRunTimedOut } from '@/lib/flows/timeout'
 
@@ -53,6 +54,9 @@ export async function GET(request: Request) {
   ) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+
+  // KareOps Connect: automated messaging off (lock or testing mode) leaves due work untouched.
+  if (automationSuspended('flow_cron')) return NextResponse.json({ suspended: 'automated_messaging_off' })
 
   const admin = supabaseAdmin()
   const now = new Date()

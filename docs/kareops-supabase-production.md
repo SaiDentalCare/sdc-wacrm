@@ -28,6 +28,7 @@ run the verification in §5 before go-live.
 | 4 | `065…070` | No new tables. 066 and 067 narrow `messages` and `whatsapp_config` writes; 069 makes all media buckets private |
 | 5 | `supabase/sdc/sdc_001…003` | SDC tables. Each revokes 064's default grants from its own tables and grants only members SELECT plus `service_role` ALL. `sdc_send_reservations` is service-role only. RLS is enabled explicitly |
 | 6 | `supabase/sdc/sdc_004_supabase_hardening.sql` | New: least-privilege fixes found in this review (below) |
+| 7 | `supabase/sdc/sdc_005_message_origin.sql` | Phase 3B: nullable `messages.sdc_origin` (WhatsApp Business app echoes), CHECK, and a trigger so only `service_role` can set it. No backfill |
 
 Upstream CI (`.github/workflows/migrations.yml` with `supabase/ci/new-project-grants-*.sql`)
 simulates this project: it strips every grant and default privilege, re-applies
@@ -132,7 +133,8 @@ read -rs SUPABASE_DB_URL && export SUPABASE_DB_URL
 for f in supabase/sdc/sdc_001_account_policies.sql \
          supabase/sdc/sdc_002_contact_consent.sql \
          supabase/sdc/sdc_003_send_reservations.sql \
-         supabase/sdc/sdc_004_supabase_hardening.sql; do
+         supabase/sdc/sdc_004_supabase_hardening.sql \
+         supabase/sdc/sdc_005_message_origin.sql; do
   echo "== $f"
   psql "$SUPABASE_DB_URL" -X -v ON_ERROR_STOP=1 -f "$f" || break
 done 2>&1 | tee sdc-apply.log            # keep: sdc_004 lists every function it changed

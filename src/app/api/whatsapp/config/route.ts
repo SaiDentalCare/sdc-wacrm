@@ -28,6 +28,7 @@ import {
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
 import { resolveVerifyTokenForSave } from '@/lib/whatsapp/verify-token'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
+import { isManualTesting } from '@/lib/sdc/testing-mode'
 import { getT } from '@/lib/i18n/translate'
 import { getSessionUser, resolveProfileAccountId } from '@/lib/auth/session-user'
 
@@ -184,7 +185,8 @@ export async function GET() {
         const state = appSubscriptionState(subs, process.env.META_APP_ID)
         wabaSubscription = {
           checked: true,
-          subscribed: state.subscribed,
+          // Another app on the WABA is not this app (META_APP_ID).
+          subscribed: state.appIdMatch ?? state.subscribed,
           app_id_match: state.appIdMatch,
         }
       } catch (err) {
@@ -265,6 +267,20 @@ export async function POST(request: Request) {
       )
     }
     const metaCtx: MetaErrorContext = { phoneNumberId: phone_number_id, wabaId: waba_id || null }
+
+    // KareOps Connect manual testing mode: the borrowed number keeps its
+    // existing (coexistence) registration and app subscription. Nothing
+    // here may register it or change the WABA's subscribed apps.
+    const testing = isManualTesting()
+    if (testing && pin !== undefined && pin !== null && pin !== '') {
+      return NextResponse.json(
+        {
+          error: 'Manual testing mode: leave the PIN empty. Registering the number is disabled so its existing WhatsApp registration is preserved.',
+          code: 'registration_disabled_in_testing',
+        },
+        { status: 409 }
+      )
+    }
 
     if (pin !== undefined && pin !== null && pin !== '') {
       if (typeof pin !== 'string' || !/^\d{6}$/.test(pin)) {
@@ -449,7 +465,7 @@ export async function POST(request: Request) {
     // has been written yet, so the user just fixes the cause and saves
     // again.
     let subscribedAppsAt: string | null = null
-    if (waba_id) {
+    if (waba_id && !testing) {
       try {
         await subscribeWabaToApp({
           wabaId: waba_id,

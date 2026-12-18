@@ -7,8 +7,9 @@ Additive, idempotent SQL for the SDC integration branch. It lives outside
   collide with or reorder them, and upstream CI keeps replaying only its own;
 - every statement is `IF NOT EXISTS` / `CREATE OR REPLACE` / `DROP POLICY IF
   EXISTS`, so re-running a file after an upstream update is safe;
-- nothing here edits an upstream table except one nullable, prefixed column
-  (`messages.sdc_client_reference`) and its partial unique index.
+- nothing here edits an upstream table except two nullable, prefixed columns
+  (`messages.sdc_client_reference` with its partial unique index, and
+  `messages.sdc_origin` with its CHECK and guard trigger).
 
 ## Order
 
@@ -20,8 +21,10 @@ Additive, idempotent SQL for the SDC integration branch. It lives outside
    automatic API grants off and automatic RLS on: no `anon` EXECUTE except
    `peek_invitation`, no `anon` table privileges, private media buckets.
    See `docs/kareops-supabase-production.md`.
+6. `sdc_005_message_origin.sql` — `messages.sdc_origin`, which marks messages
+   recorded from WhatsApp Business app echoes (Phase 3B). Nullable, no backfill.
 
-Re-run 2–5 (in order) after applying any new upstream migration, and after
+Re-run 2–6 (in order) after applying any new upstream migration, and after
 pulling a new version of this branch. Re-running also upgrades an older SDC
 schema: `sdc_002` adds the opt-in evidence columns and constraint and
 replaces the 7-argument `sdc_set_contact_consent` with the 11-argument one.
@@ -46,6 +49,7 @@ psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/sdc/sdc_001_account_polic
 psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/sdc/sdc_002_contact_consent.sql
 psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/sdc/sdc_003_send_reservations.sql
 psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/sdc/sdc_004_supabase_hardening.sql
+psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/sdc/sdc_005_message_origin.sql
 psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/sdc/verify.sql
 ```
 
@@ -80,6 +84,7 @@ database. Needs Docker Desktop running and the Supabase CLI (CI pins 2.113.0;
             supabase/sdc/sdc_002_contact_consent.sql \
             supabase/sdc/sdc_003_send_reservations.sql \
             supabase/sdc/sdc_004_supabase_hardening.sql \
+            supabase/sdc/sdc_005_message_origin.sql \
             supabase/sdc/verify.sql; do
      docker exec -i "$db" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$f" || break
    done

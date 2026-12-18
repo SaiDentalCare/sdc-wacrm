@@ -2208,7 +2208,15 @@
       "saving": "저장 중...",
       "saveFailed": "답장 시간 목표를 저장하지 못했습니다",
       "saveSuccess": "답장 시간 목표가 업데이트되었습니다",
-      "loadFailed": "답장 시간 목표를 불러오지 못했습니다"
+      "loadFailed": "답장 시간 목표를 불러오지 못했습니다",
+      "notifications": {
+        "title": "알림 설정",
+        "description": "새 WhatsApp 메시지가 도착하거나 WhatsApp Business 앱에서 메시지가 동기화되면 소리를 재생합니다.",
+        "soundLabel": "알림 소리",
+        "soundDesc": "이 브라우저에서 이 워크스페이스의 나에게 적용됩니다. 페이지를 한 번 클릭하거나 입력한 후에 브라우저가 소리를 허용합니다.",
+        "playTest": "테스트 소리 재생",
+        "soundUnavailable": "이 브라우저에서 소리를 재생할 수 없습니다."
+      }
     },
     "aiConfig": {
       "title": "에이전트 설정",

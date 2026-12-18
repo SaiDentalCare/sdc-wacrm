@@ -1,3 +1,4 @@
+import { automationSuspended } from '@/lib/sdc/testing-mode'
 import type {
   Automation,
   AutomationLogStepResult,
@@ -71,6 +72,8 @@ export interface DispatchInput {
  * recorded into automation_logs with status='failed'.
  */
 export async function runAutomationsForTrigger(input: DispatchInput): Promise<void> {
+  // KareOps Connect: manual testing mode never runs automations.
+  if (automationSuspended('automation')) return
   try {
     const db = supabaseAdmin()
 
@@ -171,6 +174,8 @@ export async function resumePendingExecution(pending: {
   parked_step_id?: string | null
   context: AutomationContext
 }): Promise<void> {
+  // The cron returns before claiming in testing mode; this covers any other caller.
+  if (automationSuspended('automation_resume')) return
   const db = supabaseAdmin()
   const { data: automation, error } = await db
     .from('automations')
@@ -235,6 +240,7 @@ export interface AwaitingReplyInput {
  * Must never throw — it runs inside the webhook's `after()` block.
  */
 export async function resumeAwaitingReply(input: AwaitingReplyInput): Promise<boolean> {
+  if (automationSuspended('automation_reply')) return false
   let claimedId: string | null = null
   try {
     const db = supabaseAdmin()

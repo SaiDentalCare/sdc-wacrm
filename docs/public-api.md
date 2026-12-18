@@ -177,6 +177,20 @@ Domain error codes beyond the table above: `whatsapp_not_configured`
 (400), `meta_error` (502 — the request reached Meta and it rejected the
 send), `template_malformed` (500).
 
+KareOps Connect (SDC Phase 4B): when a send that carries an
+`Idempotency-Key` is refused by Meta with a 4xx, the `meta_error` body also
+carries Meta's identifiers, never more of Meta's text than `message`
+already holds:
+
+```json
+{ "error": { "code": "meta_error", "message": "Meta API error: …",
+             "meta": { "code": 131030, "subcode": null, "fbtrace_id": "A1b2…" } } }
+```
+
+The reservation keeps the same identifiers at the end of its
+`error_message` (`[meta_code=131030 meta_subcode=- fbtrace_id=A1b2…]`), so
+`GET /api/v1/message-reservations/{key}` shows them later.
+
 ### `GET /api/v1/contacts`
 
 List contacts, newest first. Scope: `contacts:read`. Paginated (see
@@ -453,6 +467,45 @@ Without the header, behaviour is exactly as documented above.
 The dashboard's internal `POST /api/whatsapp/send` uses the same mechanism
 (keys namespaced per signed-in user). It is not part of the public API.
 
+### `contact_id` on `POST /api/v1/messages`
+
+Optional (a contact UUID). With it, the message goes only to that
+**existing** contact, and only if its number is `to`. Nothing is created:
+a missing contact, a different number, or a resolution that would create
+or pick another contact is refused with `409 contact_mismatch` before
+anything is sent. Without it, behaviour is unchanged (find-or-create by
+number). Used by the dental dispatcher, which must never create contacts.
+
+### Template eligibility on `POST /api/v1/messages`
+
+A `type: "template"` send through the public API is accepted only for a
+template that is synced locally, `APPROVED`, in the **utility** category and
+without an image, video, document or location header. The row is found with
+the same lookup the send uses (including its language fallback); a language
+that is not synced is refused rather than sent "anyway". Anything else gets
+`403 template_not_allowed` before the `Idempotency-Key` is reserved or any
+contact is resolved, so nothing is sent and the refusal is definite.
+Marketing and authentication templates, and templates still pending or
+rejected, cannot be sent through the API whatever the account policy says.
+The dashboard inbox (`/api/whatsapp/send`) and broadcasts are unchanged.
+
+### `GET /api/v1/templates`
+
+Scope `messages:send`. The account's synced WhatsApp templates, read from
+the local `message_templates` rows (never Meta), so a sender can refuse
+templates it must not send before asking to send one. Response:
+
+```json
+{ "data": [ { "name": "appointment_update", "language": "en", "category": "utility",
+              "status": "APPROVED", "header_type": null, "header_has_variables": false,
+              "body_text": "Hello {{1}}, your visit is on {{2}}.", "body_param_count": 2,
+              "footer_text": null, "has_dynamic_buttons": false } ] }
+```
+
+`category` is lower-case; `status` is the normalized Meta status;
+`body_param_count` is `-1` for named placeholders. No ids, media URLs or
+sample values are returned. At most 500 templates.
+
 ### `GET /api/v1/message-reservations/{key}`
 
 Scope `messages:read`. Returns `{ idempotency_key, status, attempt_count,
@@ -533,3 +586,72 @@ Nothing is sent in any of these cases.
 
 The envelope `id` is still a fresh value per delivery. Dedupe on
 `(event, whatsapp_message_id[, status])`.
+
+### `sdc.message.status_updated` (Phase 5)
+
+Fires, in addition to `message.status_updated`, when a message sent through
+`POST /api/v1/messages` **with an `Idempotency-Key`** advances to `sent`,
+`delivered`, `read` or `failed` (the same forward-only rules as the inbox:
+duplicates and regressions never fire). Messages sent from the inbox,
+broadcasts and other sends without a key never fire it. Data carries
+identifiers and the status only, never message text or phone numbers:
+
+```jsonc
+{
+  "client_reference": "sdc:<clinic>:<record>", // the Idempotency-Key of the send
+  "message_id": "…",                           // the stored message
+  "whatsapp_message_id": "wamid.…",
+  "conversation_id": "…",
+  "status": "delivered",                      // sent | delivered | read | failed
+  "status_at": "2026-12-18T06:00:00.000Z",    // Meta's timestamp
+  "error_code": 131026                         // only when failed
+}
+```
+
+Statuses that Meta reports before the message row exists are parked and
+applied after the insert without firing a webhook; callers that need them
+read `GET /api/v1/conversations/{id}/messages` (the dental app does this a
+few times after acceptance).
+
+**Bounded retries for `sdc.*` events only.** A network error, timeout,
+`429` or `5xx` is retried up to twice (after 1 s and 4 s) with the same
+envelope `id`, so the receiver can dedupe on it; each attempt is signed
+with a fresh timestamp. `4xx` responses and refused destinations are not
+retried. One failure is counted per event, after the last attempt. All
+other events keep the single attempt described above.
+
+### `GET /api/v1/whatsapp/health` (Phase 5)
+
+Scope `messages:send`. Reports whether Meta accepts the account's WhatsApp
+credentials, so a caller can stop sending when an access token expires.
+
+```jsonc
+{ "data": { "status": "auth_failed", "meta_code": 190, "meta_subcode": 463,
+            "checked_at": "…", "message": "…", "cached": true } }
+```
+
+`status` is `ok`, `auth_failed` (Meta codes 190, 102, 10 and 200, or HTTP
+401), `not_configured` (no WhatsApp number connected), `error` (another
+Meta `4xx`) or `unavailable`. The result of the Meta check is cached per
+account: 10 minutes after success and 1 minute after a failure.
+`?refresh=1` bypasses the cache only when the cached result is older than
+60 seconds, so the endpoint can never make more than one Meta request per
+account per minute. The response never contains the access token, the
+phone number id or Meta's error text.
+
+### Registering the dental webhook
+
+The dental app receives `sdc.message.status_updated` at
+`https://<dental-api>/api/integrations/connect/webhooks/wacrm`. A KareOps
+Admin registers it once with a separate, short-lived key that has only
+`webhooks:manage`, gives the returned `secret` to the dental Admin (Admin
+→ KareOps Connect → Signing secret), then revokes that key. The dental
+sending key never needs `webhooks:manage`.
+
+```bash
+curl -X POST https://<kareops>/api/v1/webhooks \
+  -H "Authorization: Bearer <temporary webhooks:manage key>" \
+  -H "Content-Type: application/json" \
+  -d '{ "url": "https://<dental-api>/api/integrations/connect/webhooks/wacrm",
+        "events": ["sdc.message.status_updated"] }'
+```
