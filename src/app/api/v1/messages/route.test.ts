@@ -176,4 +176,43 @@ describe('POST /api/v1/messages', () => {
       expect(mocks.sendMessageToConversation).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('free-only messaging (SDC Phase 6A)', () => {
+    const body = (extra: Record<string, unknown>) =>
+      new Request('https://x.test/api/v1/messages', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': 'sdc:test:0002' },
+        body: JSON.stringify({ to: '+919000000001', ...extra }),
+      });
+
+    it('refuses every template and media send before anything is reserved, resolved or sent', async () => {
+      vi.stubEnv('KAREOPS_PAID_MESSAGING', '');
+      try {
+        for (const [extra, code] of [
+          [{ type: 'template', template: { name: 'appt_reminder', language: 'en', params: [] } }, 'paid_message_blocked'],
+          [{ type: 'image', media_url: 'https://cdn.example/x.png' }, 'free_only_text_required'],
+        ] as const) {
+          const res = await POST(body(extra));
+          expect(res.status).toBe(403);
+          expect((await res.json()).error.code).toBe(code);
+        }
+        expect(mocks.assertPublicTemplateAllowed).not.toHaveBeenCalled();
+        expect(mocks.resolveConversationByPhone).not.toHaveBeenCalled();
+        expect(mocks.sendMessageToConversation).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('still sends text (the send core checks the 23-hour window)', async () => {
+      vi.stubEnv('KAREOPS_PAID_MESSAGING', '');
+      try {
+        mocks.resolveConversationByPhone.mockResolvedValue({ conversationId: 'cv1', contactId: 'c1', contactCreated: false, conversationCreated: false });
+        const res = await POST(sendRequest());
+        expect(res.status).toBe(201);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+  });
 });

@@ -25,6 +25,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { applyPendingMessageStatuses } from '@/lib/whatsapp/message-status-sync';
 import { resolveInboundIdentity, hasUsableIdentity, type WaContactPayload, type WaIdentity } from '@/lib/whatsapp/wa-identity';
 import { manualTestingMode, testPhoneDigits } from './testing-mode';
+import { redactPortalTokens } from './redact';
 
 export const ECHO_FIELD = 'smb_message_echoes';
 export const BUSINESS_APP_ORIGIN = 'business_app';
@@ -167,7 +168,8 @@ async function recordEcho(
   const conv = await deps.findOrCreateConversation(config.account_id, config.user_id, contact.contact.id);
   if (!conv) return 'no_contact';
   const conversationId = conv.conversation.id;
-  const text = body.slice(0, MAX_TEXT);
+  // SDC Phase 6B.3A: a portal link pasted in the Business app is stored without its token.
+  const text = redactPortalTokens(body.slice(0, MAX_TEXT));
 
   // Same idempotency boundary as inbound messages (migration 037 unique
   // (conversation_id, message_id)): a replayed or concurrent delivery

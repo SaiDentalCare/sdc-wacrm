@@ -560,3 +560,87 @@ export function reservationView(r: SendReservation) {
     updated_at: r.updated_at,
   };
 }
+
+// ============================================================
+// KareOps Connect (SDC Phase 6A) — void a key so it can never send.
+//
+// The dental server's Admin "not sent" resolution of an unknown outcome
+// needs proof that no request with the key can still send. A `failed`
+// reservation is not that proof: a delayed request with the same key and
+// body re-claims it and sends. Voiding replaces the stored request hash
+// with a value no real request can produce (a real hash is 64 hex
+// characters), so every later request with the key is refused as
+// `idempotency_key_reused` (422) before Meta is contacted. A key that was
+// never reserved gets a voided row, so a late first request is refused too.
+//
+//   sending (lease running)  → in_progress, nothing changed
+//   unknown                  → reconciled first; still unknown → not voidable
+//   sent                     → already_sent (the message exists)
+//   failed / not found       → voided
+// ============================================================
+
+export const VOID_REQUEST_HASH = 'voided';
+export const VOID_ERROR_CODE = 'voided';
+
+export type VoidResult =
+  | { kind: 'voided'; reservation: SendReservation; created: boolean }
+  | { kind: 'already_sent'; reservation: SendReservation }
+  | { kind: 'in_progress'; reservation: SendReservation }
+  | { kind: 'unknown'; reservation: SendReservation };
+
+const isVoided = (r: SendReservation) => r.status === 'failed' && r.request_hash === VOID_REQUEST_HASH;
+
+export async function voidReservation(
+  db: SupabaseClient,
+  accountId: string,
+  key: string,
+  apiKeyId: string | null,
+): Promise<VoidResult> {
+  const at = new Date().toISOString();
+  const voidFields = {
+    status: 'failed' as const,
+    request_hash: VOID_REQUEST_HASH,
+    lease_expires_at: null,
+    error_code: VOID_ERROR_CODE,
+    error_status: 409,
+    error_message: 'Voided: confirmed not sent; this key can never send.',
+    released_at: at,
+    released_by_key_id: apiKeyId,
+    updated_at: at,
+  };
+
+  for (let round = 0; round < 3; round += 1) {
+    let existing = await loadReservation(db, accountId, key);
+    if (!existing) {
+      const { data, error } = await db
+        .from('sdc_send_reservations')
+        .insert({ account_id: accountId, idempotency_key: key, ...voidFields })
+        .select(COLUMNS)
+        .maybeSingle();
+      if (!error && data) return { kind: 'voided', reservation: data as SendReservation, created: true };
+      if (error && error.code !== '23505') {
+        throw new ApiError('unavailable', 'Idempotency store unavailable. Nothing was changed.', 503);
+      }
+      continue; // a request reserved the key at the same moment: decide again
+    }
+    if (isVoided(existing)) return { kind: 'voided', reservation: existing, created: false };
+    existing = await reconcileReservation(db, existing);
+    if (existing.status === 'sent') return { kind: 'already_sent', reservation: existing };
+    if (existing.status === 'sending') return { kind: 'in_progress', reservation: existing };
+    if (existing.status === 'unknown') return { kind: 'unknown', reservation: existing };
+    const { data } = await db
+      .from('sdc_send_reservations')
+      .update(voidFields)
+      .eq('id', existing.id)
+      .eq('status', 'failed')
+      .eq('attempt_count', existing.attempt_count)
+      .eq('request_hash', existing.request_hash)
+      .select(COLUMNS)
+      .maybeSingle();
+    if (data) return { kind: 'voided', reservation: data as SendReservation, created: false };
+    // Re-claimed or changed concurrently: decide again from the new state.
+  }
+  const latest = await loadReservation(db, accountId, key);
+  if (latest && isVoided(latest)) return { kind: 'voided', reservation: latest, created: false };
+  throw new ApiError('unavailable', 'The reservation kept changing. Nothing was voided.', 503);
+}

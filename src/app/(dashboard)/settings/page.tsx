@@ -20,6 +20,7 @@ import { InboxSettings } from '@/components/settings/inbox-settings';
 import { MembersTab } from '@/components/settings/members-tab';
 import { ApiKeysSettings } from '@/components/settings/api-keys-settings';
 import { KareOpsPolicyPanel } from '@/components/sdc/kareops-policy-panel';
+import { WebhooksSettings } from '@/components/sdc/webhooks-settings';
 import {
   resolveSection,
   type SettingsSection,
@@ -90,6 +91,7 @@ function SettingsPageInner() {
     deals: <DealsSettings />,
     members: <MembersTab />,
     api: <ApiKeysSettings />,
+    webhooks: <WebhooksSettings />,
   };
 
   return (

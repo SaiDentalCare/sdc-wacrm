@@ -525,6 +525,23 @@ reservation can be released, after you have confirmed (for example with
 release is recorded with the API key id, and the next request with the same
 key sends.
 
+### `POST /api/v1/message-reservations/{key}/void` (Phase 6A)
+
+Scope `messages:send`. Body `{ "confirm_never_send": true }`. Makes the key
+permanently unusable, so no request with it can ever send:
+
+- no reservation yet: a voided reservation is recorded;
+- a `failed` reservation (nothing was sent): it becomes voided;
+- an already voided key: `200` again (`created: false`).
+
+Refused with `409 already_sent` (the message was sent), `409 in_progress`
+(a request is sending) or `409 outcome_unknown` (an `unknown` reservation:
+check the inbox, then release it first). `400` for an invalid key. Any later
+`POST /api/v1/messages` with a voided key returns `422
+idempotency_key_reused` and sends nothing. The dental app voids a key before
+an Admin may mark an uncertain message "not sent". Voided rows are purged with
+the other reservations after 30 days.
+
 ### `GET` / `PUT /api/v1/contacts/{id}/consent`
 
 Scopes `contacts:read` / `contacts:write`. `GET` returns `{ contact_id,
@@ -575,6 +592,24 @@ Sends refused by the clinic policy or by consent return `403` with code
 `template_unverified` or `contact_opted_out`, or `503 consent_unavailable`.
 Nothing is sent in any of these cases.
 
+### Free-only messaging (Phase 6A)
+
+KareOps runs **free-only** unless the deployment sets
+`KAREOPS_PAID_MESSAGING=enabled` (changing it needs a redeploy). Free-only
+means: only free-form text, and only to a conversation whose last customer
+message is less than 23 hours old (Meta's 24-hour service window, less a
+one-hour safety margin). It applies to every outbound path, not just the API:
+
+| Path | Free-only behaviour |
+| --- | --- |
+| `POST /api/v1/messages`, `type` other than `text` | `403 paid_message_blocked` (templates) or `403 free_only_text_required` (media, interactive, reactions), before any reservation |
+| Text through the shared send core (API and inbox) | `403 service_window_closed`, or `403 service_window_unverified` when the window cannot be read (fails closed) |
+| Broadcasts (UI and `POST /api/v1/broadcasts`) | refused with `paid_message_blocked` |
+| The Meta `/messages` request itself | anything but `type: "text"` is refused before the request; read receipts and typing indicators are allowed |
+
+There is no budget, Admin or per-request override. Free text is estimated
+and reserved at zero.
+
 ### Webhook additions
 
 - New events: `contact.opted_out` and `contact.opted_in`. Their data is
@@ -583,6 +618,11 @@ Nothing is sent in any of these cases.
   or list option was tapped).
 - `message.status_updated` data adds `error_code` and `error_title` when
   `status` is `failed`.
+
+- Phase 6A: `sdc.contact.inbound` fires for every inbound customer message
+  (the free window opened). Data is `{ contact_id, conversation_id,
+  inbound_at }`: no text, number or name. It is a hint; senders must still
+  rely on the send-time window check.
 
 The envelope `id` is still a fresh value per delivery. Dedupe on
 `(event, whatsapp_message_id[, status])`.
@@ -641,17 +681,40 @@ phone number id or Meta's error text.
 
 ### Registering the dental webhook
 
-The dental app receives `sdc.message.status_updated` at
-`https://<dental-api>/api/integrations/connect/webhooks/wacrm`. A KareOps
-Admin registers it once with a separate, short-lived key that has only
-`webhooks:manage`, gives the returned `secret` to the dental Admin (Admin
-→ KareOps Connect → Signing secret), then revokes that key. The dental
-sending key never needs `webhooks:manage`.
+The dental app receives `sdc.message.status_updated` and, from Phase 6A,
+`sdc.contact.inbound`, `contact.opted_out` and `contact.opted_in` at
+`https://<dental-api>/api/integrations/connect/webhooks/wacrm`.
+
+**Phase 6A.1: dashboard (recommended).** A KareOps Admin opens Settings →
+Webhooks, chooses Add endpoint, pastes the address (the four dental events
+are preselected) and gives the signing secret, shown once, to the dental
+Admin (Admin → KareOps Connect → Signing secret). The same section edits
+URL and events, enables and disables the endpoint (enabling clears the
+failure streak), rotates the secret (shown once; the old one stops working
+immediately) and deletes it. It uses the Admin's own session through
+`/api/account/webhooks[/{id}[/rotate]]` (admin and owner only, rate limited,
+account scoped) and stores only the encrypted secret, so no API key with
+`webhooks:manage` is needed. Diagnostics are the stored `last_delivery_at`,
+`failure_count` and `is_active` (auto-disabled after 15 consecutive
+failures).
+
+Registration also refuses `localhost`, `*.local`, `*.internal` and literal
+private or loopback IPs, which delivery never calls anyway. Delivery-time
+SSRF checks are unchanged. To test against a server on your own machine,
+expose it through an HTTPS tunnel and register the tunnel URL.
+
+**Public API (unchanged).** A KareOps Admin can still register it with a
+separate, short-lived key that has only `webhooks:manage`, then revoke
+that key. The dental sending key never needs `webhooks:manage`.
 
 ```bash
 curl -X POST https://<kareops>/api/v1/webhooks \
   -H "Authorization: Bearer <temporary webhooks:manage key>" \
   -H "Content-Type: application/json" \
   -d '{ "url": "https://<dental-api>/api/integrations/connect/webhooks/wacrm",
-        "events": ["sdc.message.status_updated"] }'
+        "events": ["sdc.message.status_updated", "sdc.contact.inbound",
+                   "contact.opted_out", "contact.opted_in"] }'
 ```
+
+An endpoint registered in Phase 5 is updated in place (the secret is kept):
+`PATCH /api/v1/webhooks/{id}` with the same four `events`.

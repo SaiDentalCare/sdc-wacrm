@@ -1,9 +1,11 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   resolve: {
     tsconfigPaths: true,
-    alias: { "@app-messages": new URL("./messages/en.json", import.meta.url).pathname },
+    // fileURLToPath, not URL.pathname: pathname keeps non-ASCII folder names percent-encoded.
+    alias: { "@app-messages": fileURLToPath(new URL("./messages/en.json", import.meta.url)) },
   },
   test: {
     environment: "node",
@@ -19,6 +21,9 @@ export default defineConfig({
       // KareOps Connect: deployments keep automated messaging off unless
       // enabled; upstream engine suites test it switched on.
       KAREOPS_AUTOMATED_MESSAGING: "enabled",
+      // KareOps Connect (SDC Phase 6A): deployments are free-only unless
+      // paid messaging is enabled; upstream suites send templates and media.
+      KAREOPS_PAID_MESSAGING: "enabled",
     },
     clearMocks: true,
     // KareOps Connect: upstream-equivalent policy/consent stubs for upstream suites.

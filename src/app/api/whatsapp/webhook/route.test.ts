@@ -449,7 +449,12 @@ describe('inbound webhook: idempotent insert (#367)', () => {
     // Downstream side effects ran exactly once.
     expect(h.state.rpcCalls).toHaveLength(1)
     expect(h.dispatchInboundToFlows).toHaveBeenCalledTimes(1)
-    expect(h.dispatchWebhookEvent).toHaveBeenCalledTimes(1)
+    // message.received, plus the content-free sdc.contact.inbound (SDC Phase 6A).
+    expect(h.dispatchWebhookEvent).toHaveBeenCalledTimes(2)
+    expect(h.dispatchWebhookEvent.mock.calls.map((call) => call[2]).sort()).toEqual([
+      'message.received',
+      'sdc.contact.inbound',
+    ])
   })
 
   it('a replayed delivery is a no-op: no unread bump, no fan-out', async () => {
@@ -465,6 +470,16 @@ describe('inbound webhook: idempotent insert (#367)', () => {
     expect(h.runAutomationsForTrigger).not.toHaveBeenCalled()
     expect(h.dispatchInboundToAiReply).not.toHaveBeenCalled()
     expect(h.dispatchWebhookEvent).not.toHaveBeenCalled()
+  })
+})
+
+describe('inbound webhook: portal tokens are not stored (SDC Phase 6B.3A)', () => {
+  it('a forwarded temporary portal link is stored and previewed without its token', async () => {
+    const token = 'Q'.repeat(43)
+    await runWebhook({ ...TEXT_MESSAGE, text: { body: `see https://app.example.invalid/portal/access#t=${token}` } })
+    expect(h.state.upsertCalls[0].row).toMatchObject({ content_text: 'see https://app.example.invalid/portal/access#t=[secure-link]' })
+    expect(h.state.rpcCalls[0].args).toMatchObject({ p_last_message_text: 'see https://app.example.invalid/portal/access#t=[secure-link]' })
+    expect(JSON.stringify([h.state.upsertCalls, h.state.rpcCalls])).not.toContain(token)
   })
 })
 

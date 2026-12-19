@@ -63,6 +63,7 @@ import {
   assertResolvedContact,
   parseContactIdField,
 } from '@/lib/sdc/public-send-guards';
+import { freeOnlyRefusal } from '@/lib/sdc/free-only';
 
 export async function POST(request: Request) {
   try {
@@ -117,6 +118,12 @@ export async function POST(request: Request) {
       templateName: typeof template?.name === 'string' ? template.name : null,
       interactivePayload,
     });
+
+    // KareOps Connect (SDC Phase 6A): free-only mode sends text only. Refused
+    // before anything is reserved or created, so the refusal is definite.
+    // (Text outside the 23-hour window is refused by the send core.)
+    const freeOnly = freeOnlyRefusal({ messageType: type });
+    if (freeOnly) return fail(freeOnly.code, freeOnly.message, freeOnly.status);
 
     // KareOps Connect (SDC Phase 4): with `contact_id` the send goes only to
     // that existing contact. Checked before anything is reserved or created.

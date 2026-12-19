@@ -2020,7 +2020,8 @@
       "deals": "딜 & 통화",
       "inbox": "인박스",
       "members": "팀원",
-      "api": "API 키"
+      "api": "API 키",
+      "webhooks": "웹훅"
     },
     "groups": {
       "account": "계정",

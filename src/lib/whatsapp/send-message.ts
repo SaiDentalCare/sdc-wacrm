@@ -53,7 +53,8 @@ import {
 import { assertMessageAllowed, KareOpsPolicyError } from '@/lib/sdc/policy';
 import { assertTestRecipient } from '@/lib/sdc/testing-mode';
 import { assertContactCanReceive } from '@/lib/sdc/consent';
-import { redactPhone } from '@/lib/sdc/redact';
+import { assertFreeServiceWindow } from '@/lib/sdc/free-only';
+import { redactPhone, redactPortalTokens } from '@/lib/sdc/redact';
 
 export const MEDIA_KINDS = ['image', 'video', 'document', 'audio'] as const;
 export const VALID_MESSAGE_TYPES = [
@@ -367,6 +368,8 @@ export async function sendMessageToConversation(
     await assertMessageAllowed(accountId, { messageType, template: templateRow });
     // Manual testing mode: only allowlisted numbers (a BSUID never matches).
     assertTestRecipient(hasValidPhone ? sanitizedPhone : '');
+    // SDC Phase 6A free-only: text only inside the verified 23-hour window.
+    if (messageType === 'text') await assertFreeServiceWindow(db, conversationId);
   } catch (err) {
     if (err instanceof KareOpsPolicyError) {
       throw new SendMessageError(err.code, err.message, err.status);
@@ -515,7 +518,7 @@ export async function sendMessageToConversation(
             templateBodyParams(templateParams, templateMessageParams),
             contentText
           )
-        : (contentText ?? null);
+        : redactPortalTokens(contentText ?? null);
 
   const { data: messageRecord, error: msgError } = await db
     .from('messages')

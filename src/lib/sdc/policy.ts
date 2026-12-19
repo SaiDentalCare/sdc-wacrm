@@ -22,6 +22,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/flows/admin-client';
 
 import { isManualTesting, manualTestingRefusal } from './testing-mode';
+import { freeOnlyRefusal } from './free-only';
 
 export interface KareOpsPolicy {
   marketingEnabled: boolean;
@@ -54,7 +55,12 @@ export type KareOpsErrorCode =
   | 'testing_recipient_not_allowed'
   | 'testing_message_not_allowed'
   | 'testing_template_not_allowed'
-  | 'automation_suspended';
+  | 'automation_suspended'
+  // SDC Phase 6A free-only messaging (free-only.ts).
+  | 'paid_message_blocked'
+  | 'free_only_text_required'
+  | 'service_window_closed'
+  | 'service_window_unverified';
 
 /** A refusal by clinic policy or patient consent. Never retryable as-is. */
 export class KareOpsPolicyError extends Error {
@@ -199,6 +205,9 @@ export async function assertMessageAllowed(
   message: { messageType: string; template?: (TemplateLike & { status?: string | null }) | null },
 ): Promise<void> {
   const refusal =
-    manualTestingRefusal(message) ?? policyRefusal(await getKareOpsPolicy(accountId), message);
+    manualTestingRefusal(message) ??
+    // SDC Phase 6A: free-only mode refuses templates and non-text before the policy is read.
+    freeOnlyRefusal(message) ??
+    policyRefusal(await getKareOpsPolicy(accountId), message);
   if (refusal) throw refusal;
 }

@@ -16,6 +16,7 @@ import { resolveMetaMediaLink } from '@/lib/storage/media-access'
 import { isMediaHeaderKind } from './media-header-types'
 import { isMetaMediaId, parseMetaMediaUrl } from './meta-media-url'
 import { assertManualTestingSend } from '@/lib/sdc/testing-mode'
+import { assertFreeOnlySend } from '@/lib/sdc/free-only'
 
 const ti = getT('Validation.interactive')
 
@@ -487,6 +488,9 @@ async function postToMessagesEndpoint(
   // KareOps Connect: manual testing mode allowlist. Every send helper in
   // this file reaches Meta through here; a refusal throws before fetch.
   assertManualTestingSend(body)
+  // SDC Phase 6A: free-only mode sends text only (no template, media,
+  // interactive or reaction can reach Meta from any path).
+  assertFreeOnlySend(body)
   const url = `${META_API_BASE}/${phoneNumberId}/messages`
   const response = await fetch(url, {
     method: 'POST',

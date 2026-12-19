@@ -145,6 +145,15 @@ describe('recording an echo', () => {
     expect(applyPendingMessageStatuses).toHaveBeenCalledWith(h.db, 'acct-1', 'wamid.echo-1');
   });
 
+  it('SDC 6B.3A: a portal link pasted in the Business app is stored and previewed without its token', async () => {
+    const h = harness();
+    const token = 'Z'.repeat(43);
+    await handleMessageEchoes(h.deps, change([echo({ text: { body: `Your link: https://app.example.invalid/portal/access#t=${token}` } })]));
+    expect(h.tables.messages[0].content_text).toBe('Your link: https://app.example.invalid/portal/access#t=[secure-link]');
+    expect(JSON.stringify(h.tables)).not.toContain(token);
+    expect(JSON.stringify(h.updates)).not.toContain(token);
+  });
+
   it('never sends, never counts as a customer message and never opens the 24-hour window', async () => {
     const h = harness();
     await handleMessageEchoes(h.deps, change([echo()]));

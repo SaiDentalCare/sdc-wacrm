@@ -31,6 +31,8 @@ import { ECHO_FIELD, handleMessageEchoes, type EchoChangeValue } from '@/lib/sdc
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 // KareOps Connect (SDC W7): inbound STOP/START consent keywords.
 import { applyInboundConsentKeyword } from '@/lib/sdc/consent'
+// KareOps Connect (SDC Phase 6B.3A): a forwarded portal link is stored without its token.
+import { redactPortalTokens } from '@/lib/sdc/redact'
 import {
   applyBroadcastRecipientStatus,
   flagBroadcastReply,
@@ -785,7 +787,7 @@ async function processMessage(
         conversation_id: conversation.id,
         sender_type: 'customer',
         content_type: contentType,
-        content_text: contentText,
+        content_text: redactPortalTokens(contentText),
         media_url: mediaUrl,
         // Meta's MIME type for the attachment (migration 039). Was
         // discarded before, which forced the download path to guess an
@@ -847,7 +849,7 @@ async function processMessage(
     'bump_conversation_on_inbound',
     {
       p_conversation_id: conversation.id,
-      p_last_message_text: contentText || `[${message.type}]`,
+      p_last_message_text: redactPortalTokens(contentText) || `[${message.type}]`,
     }
   )
 
@@ -892,6 +894,15 @@ async function processMessage(
     )
   }
   const optedOutNow = consentChange?.status === 'opted_out'
+
+  // KareOps Connect (SDC Phase 6A): the free service window opened. Ids and
+  // the time only (no text), for the dental server's eligibility display;
+  // it still re-checks the window itself before every send.
+  await dispatchWebhookEvent(supabaseAdmin(), accountId, 'sdc.contact.inbound', {
+    contact_id: contactRecord.id,
+    conversation_id: conversation.id,
+    inbound_at: receivedAt,
+  })
 
   // ============================================================
   // Flow runner dispatch.

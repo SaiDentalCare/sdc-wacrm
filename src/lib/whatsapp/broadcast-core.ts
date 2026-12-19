@@ -28,6 +28,7 @@ import {
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 // KareOps Connect (SDC W3/W7): marketing policy and consent for every fan-out.
 import { getKareOpsPolicy, policyRefusal, FEATURE_ERRORS } from '@/lib/sdc/policy';
+import { freeOnlyRefusal } from '@/lib/sdc/free-only';
 import { optedOutPhoneDigits, OPTED_OUT_MESSAGE } from '@/lib/sdc/consent';
 import type { MessageTemplate } from '@/types';
 import { findOrCreateContact } from '@/lib/api/v1/contacts';
@@ -277,7 +278,11 @@ export async function deliverBroadcast(
   // refused campaign marks its recipients failed with the reason; an
   // opted-out recipient (or an unreadable consent store) is skipped.
   const policy = await getKareOpsPolicy(plan.accountId);
-  const refusal = !policy.marketingEnabled
+  // SDC Phase 6A: free-only mode refuses every broadcast (templates can be charged).
+  const freeOnly = freeOnlyRefusal({ messageType: 'template' })?.message ?? null;
+  const refusal = freeOnly
+    ? freeOnly
+    : !policy.marketingEnabled
     ? FEATURE_ERRORS.marketingEnabled.message
     : policyRefusal(policy, { messageType: 'template', template: plan.templateRow })?.message ?? null;
   let optedOut: Set<string> | null = null;

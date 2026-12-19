@@ -18,6 +18,10 @@ export const WEBHOOK_EVENTS = [
   // the API with an Idempotency-Key only, so the dental server never
   // receives the inbox's own traffic.
   'sdc.message.status_updated',
+  // KareOps Connect (SDC Phase 6A): a contact wrote to the clinic, so the
+  // free customer service window (re)opened. Content-free: ids and the time
+  // only, never the message.
+  'sdc.contact.inbound',
 ] as const;
 
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
@@ -32,6 +36,8 @@ export const WEBHOOK_EVENT_DESCRIPTIONS: Record<WebhookEvent, string> = {
   'contact.opted_in': 'A contact opted back in to WhatsApp messages (START)',
   'sdc.message.status_updated':
     'A message sent through the API with an Idempotency-Key changed delivery status',
+  'sdc.contact.inbound':
+    'A contact sent a message (service window opened); ids and time only, no content',
 };
 
 /** Type-narrow an unknown value into a valid `WebhookEvent`. */
