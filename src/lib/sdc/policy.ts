@@ -60,7 +60,15 @@ export type KareOpsErrorCode =
   | 'paid_message_blocked'
   | 'free_only_text_required'
   | 'service_window_closed'
-  | 'service_window_unverified';
+  | 'service_window_unverified'
+  // SDC Phase 6B.4 welcome automation (welcome.ts).
+  | 'welcome_disabled'
+  | 'welcome_not_eligible'
+  | 'welcome_staff_handling'
+  | 'welcome_already_sent'
+  | 'welcome_stale'
+  | 'welcome_unverifiable'
+  | 'welcome_text_not_allowed';
 
 /** A refusal by clinic policy or patient consent. Never retryable as-is. */
 export class KareOpsPolicyError extends Error {

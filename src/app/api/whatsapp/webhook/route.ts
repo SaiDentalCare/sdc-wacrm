@@ -30,7 +30,8 @@ import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
 import { ECHO_FIELD, handleMessageEchoes, type EchoChangeValue } from '@/lib/sdc/message-echoes'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 // KareOps Connect (SDC W7): inbound STOP/START consent keywords.
-import { applyInboundConsentKeyword } from '@/lib/sdc/consent'
+import { applyInboundConsentKeyword, parseConsentKeyword } from '@/lib/sdc/consent'
+import { inboundWelcomeHints } from '@/lib/sdc/welcome'
 // KareOps Connect (SDC Phase 6B.3A): a forwarded portal link is stored without its token.
 import { redactPortalTokens } from '@/lib/sdc/redact'
 import {
@@ -898,10 +899,23 @@ async function processMessage(
   // KareOps Connect (SDC Phase 6A): the free service window opened. Ids and
   // the time only (no text), for the dental server's eligibility display;
   // it still re-checks the window itself before every send.
+  // SDC Phase 6B.4: plus content-free welcome hints (the previous genuine
+  // inbound time, read excluding this message, the message kind, whether
+  // it was a STOP/START keyword and a staff-handling hint). KareOps
+  // re-checks all of them before any welcome is sent.
+  const welcomeHints = await inboundWelcomeHints(supabaseAdmin(), {
+    conversation,
+    messageId: message.id,
+    messageType: contentType,
+    receivedAt,
+    consentKeyword: parseConsentKeyword(contentText ?? message.text?.body ?? null) !== null,
+    unsupported: message.type === 'unsupported' || errorCode != null || !ALLOWED_CONTENT_TYPES.has(message.type),
+  })
   await dispatchWebhookEvent(supabaseAdmin(), accountId, 'sdc.contact.inbound', {
     contact_id: contactRecord.id,
     conversation_id: conversation.id,
     inbound_at: receivedAt,
+    ...welcomeHints,
   })
 
   // ============================================================

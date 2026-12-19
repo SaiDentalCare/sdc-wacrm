@@ -623,9 +623,56 @@ and reserved at zero.
   (the free window opened). Data is `{ contact_id, conversation_id,
   inbound_at }`: no text, number or name. It is a hint; senders must still
   rely on the send-time window check.
+- Phase 6B.4: `sdc.contact.inbound` data adds content-free welcome hints:
+  `whatsapp_message_id`, `message_type`, `previous_inbound_at` (the previous
+  customer message in the conversation, read excluding this one; null when
+  there is none), `previous_inbound_verified` (false when that read failed),
+  `consent_keyword`, `unsupported` and `staff_handling` (null unless the
+  message could trigger a welcome). Hints only: `POST /api/v1/welcome-messages`
+  re-checks everything.
 
 The envelope `id` is still a fresh value per delivery. Dedupe on
 `(event, whatsapp_message_id[, status])`.
+
+### `POST /api/v1/welcome-messages` (Phase 6B.4)
+
+One free welcome text into an existing contact's existing conversation, on
+the dental server's request. Never creates a contact or conversation. Scope
+`messages:send`. Requires `Idempotency-Key: sdcw:<24 hex>:<24 hex>` (the
+`sdcw:` prefix marks the stored message as a welcome).
+
+Body: `{ contact_id, conversation_id, trigger_message_id, text }` (text 1-1000
+characters; `type`, `template`, `media_url`, `interactive_payload` and `to`
+are refused with `400`).
+
+The text is not free-form: before any reservation it must pass the welcome
+link rule, else `403 welcome_text_not_allowed`. Every URL must be on an origin
+listed in `KAREOPS_WELCOME_LINK_ORIGINS` (comma-separated; https, or http only
+for localhost) with path exactly `/portal` (once, required) or `/portal/book`
+(at most once), with no query, fragment or credentials; no other link-like text
+and no control characters. An empty allowlist refuses every welcome.
+
+Checked under the reservation, immediately before the send, all refusals
+`403` and definite (nothing sent):
+
+| Code | When |
+| --- | --- |
+| `welcome_disabled` | `KAREOPS_AUTOMATED_MESSAGING` and `KAREOPS_WELCOME_AUTOMATION` are not both `enabled` (both off by default). `KAREOPS_WELCOME_AUTOMATION` is read only by the welcome route, so it enables no other automation |
+| `welcome_not_eligible` | conversation not this contact's, trigger not a customer message here, STOP/START keyword, unsupported message, or an earlier customer message less than 24 h before the trigger |
+| `welcome_stale` | the trigger is more than 30 minutes old |
+| `welcome_staff_handling` | an assigned agent, or a staff (non-welcome, not failed) reply in the last 24 h |
+| `welcome_already_sent` | a welcome was stored for the conversation in the last 24 h, or another request (any Idempotency-Key) already holds the atomic guard for this inactivity period |
+| `welcome_unverifiable` | a check, or the guard write, could not be completed (fails closed) |
+
+The atomic guard is a row in `sdc_send_reservations` with key
+`sdcw-guard:<conversation>:<previous inbound at | none>`, claimed last through
+the existing unique `(account_id, idempotency_key)` constraint: of concurrent
+requests with different keys exactly one proceeds; a retry with the winning
+key passes. No new table or migration.
+
+Then the shared send core applies opt-out, the manual-testing allowlist and
+the free 23-hour window. Response and replay rules are those of
+`POST /api/v1/messages` (`502 outcome_unknown` is never retried).
 
 ### `sdc.message.status_updated` (Phase 5)
 
@@ -638,7 +685,7 @@ identifiers and the status only, never message text or phone numbers:
 
 ```jsonc
 {
-  "client_reference": "sdc:<clinic>:<record>", // the Idempotency-Key of the send
+  "client_reference": "sdc:<clinic>:<record>", // the Idempotency-Key of the send (sdcw: for welcomes)
   "message_id": "…",                           // the stored message
   "whatsapp_message_id": "wamid.…",
   "conversation_id": "…",

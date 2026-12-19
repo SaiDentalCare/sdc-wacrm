@@ -457,6 +457,22 @@ describe('inbound webhook: idempotent insert (#367)', () => {
     ])
   })
 
+  it('sdc.contact.inbound carries content-free welcome hints (SDC Phase 6B.4)', async () => {
+    await runWebhook()
+    const call = h.dispatchWebhookEvent.mock.calls.find((c) => c[2] === 'sdc.contact.inbound')
+    expect(call).toBeDefined()
+    const payload = call![3] as Record<string, unknown>
+    expect(payload).toHaveProperty('whatsapp_message_id')
+    expect(payload).toHaveProperty('message_type')
+    expect(payload).toHaveProperty('previous_inbound_verified')
+    expect(payload).toHaveProperty('consent_keyword', false)
+    expect(Object.keys(payload).sort()).toEqual([
+      'consent_keyword', 'contact_id', 'conversation_id', 'inbound_at', 'message_type',
+      'previous_inbound_at', 'previous_inbound_verified', 'staff_handling', 'unsupported',
+      'whatsapp_message_id',
+    ])
+  })
+
   it('a replayed delivery is a no-op: no unread bump, no fan-out', async () => {
     // Upsert hits the unique index and returns no row.
     h.state.messageUpsertResult = []

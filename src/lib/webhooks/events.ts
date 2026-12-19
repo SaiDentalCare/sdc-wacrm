@@ -20,7 +20,8 @@ export const WEBHOOK_EVENTS = [
   'sdc.message.status_updated',
   // KareOps Connect (SDC Phase 6A): a contact wrote to the clinic, so the
   // free customer service window (re)opened. Content-free: ids and the time
-  // only, never the message.
+  // only, never the message. SDC Phase 6B.4 adds content-free welcome
+  // hints (previous inbound time, message kind, keyword/staff flags).
   'sdc.contact.inbound',
 ] as const;
 
