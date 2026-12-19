@@ -22,7 +22,7 @@ import {
   policyDefaults,
   type KareOpsPolicyRow,
 } from '@/lib/sdc/policy';
-import { automatedMessagingEnabled, manualTestingMode } from '@/lib/sdc/testing-mode';
+import { generalAutomationEnabled, manualTestingMode } from '@/lib/sdc/testing-mode';
 
 const FIELDS = ['marketing_enabled', 'outbound_media_enabled', 'external_ai_enabled'] as const;
 
@@ -44,8 +44,8 @@ async function view(accountId: string) {
       enabled: testing.enabled,
       recipients: [...testing.recipients].map((d) => `•••${d.slice(-4)}`),
     },
-    // Deployment lock (KAREOPS_AUTOMATED_MESSAGING), independent of testing mode.
-    automated_messaging: { enabled: automatedMessagingEnabled() && !testing.enabled },
+    // Deployment locks (KAREOPS_AUTOMATED_MESSAGING + KAREOPS_GENERAL_AUTOMATION), independent of testing mode.
+    automated_messaging: { enabled: generalAutomationEnabled() && !testing.enabled },
     effective: {
       marketing_enabled: effective.marketingEnabled,
       outbound_media_enabled: effective.outboundMediaEnabled,

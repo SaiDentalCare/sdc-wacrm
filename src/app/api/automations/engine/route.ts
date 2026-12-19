@@ -32,7 +32,7 @@ export async function POST(request: Request) {
   }
 
   if (automationSuspended('automation_manual')) {
-    return NextResponse.json({ error: 'Automated messaging is switched off for this deployment (KAREOPS_AUTOMATED_MESSAGING).', code: 'automation_suspended' }, { status: 409 })
+    return NextResponse.json({ error: 'Automated messaging is switched off for this deployment (KAREOPS_AUTOMATED_MESSAGING and KAREOPS_GENERAL_AUTOMATION).', code: 'automation_suspended' }, { status: 409 })
   }
   await runAutomationsForTrigger({
     accountId,

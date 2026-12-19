@@ -130,14 +130,24 @@ export function automatedMessagingEnabled(env: Record<string, string | undefined
   return String(env.KAREOPS_AUTOMATED_MESSAGING ?? '').trim().toLowerCase() === 'enabled';
 }
 
+/**
+ * SDC Phase 6B.5: the general automation families (automations, flows, AI auto-replies and their cron
+ * drains) need their own switch, KAREOPS_GENERAL_AUTOMATION=enabled, on top of the global lock. Turning the
+ * global lock on for a dedicated feature (the SDC welcome and its own switch) therefore never
+ * starts them. Fail closed: unset or any other value keeps them off.
+ */
+export function generalAutomationEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return automatedMessagingEnabled(env) && String(env.KAREOPS_GENERAL_AUTOMATION ?? '').trim().toLowerCase() === 'enabled';
+}
+
 let warned = false;
 /** True when automated work must not run. Logs once per process. */
 export function automationSuspended(kind: string, env: Record<string, string | undefined> = process.env): boolean {
   const testing = isManualTesting(env);
-  if (!testing && automatedMessagingEnabled(env)) return false;
+  if (!testing && generalAutomationEnabled(env)) return false;
   if (!warned) {
     warned = true;
-    const why = testing ? 'manual testing mode' : 'KAREOPS_AUTOMATED_MESSAGING is not "enabled"';
+    const why = testing ? 'manual testing mode' : 'KAREOPS_AUTOMATED_MESSAGING and KAREOPS_GENERAL_AUTOMATION are not both "enabled"';
     console.warn(`[kareops] automated messaging suspended: ${why} (first refused: ${kind})`);
   }
   return true;

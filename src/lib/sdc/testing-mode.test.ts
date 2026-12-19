@@ -135,12 +135,33 @@ describe('dashboard and API sends', () => {
 });
 
 describe('automated messaging lock (independent of testing mode)', () => {
-  it('stays off with testing mode off unless KAREOPS_AUTOMATED_MESSAGING=enabled', () => {
+  it('stays off with testing mode off unless KAREOPS_AUTOMATED_MESSAGING and KAREOPS_GENERAL_AUTOMATION are enabled', () => {
     expect(automationSuspended('test', {})).toBe(true);
     expect(automationSuspended('test', { KAREOPS_AUTOMATED_MESSAGING: 'on' })).toBe(true);
-    expect(automationSuspended('test', { KAREOPS_AUTOMATED_MESSAGING: 'enabled' })).toBe(false);
+    // SDC 6B.5: the global lock alone (as set for the welcome) no longer starts automations, flows or AI.
+    expect(automationSuspended('test', { KAREOPS_AUTOMATED_MESSAGING: 'enabled' })).toBe(true);
+    expect(automationSuspended('test', { KAREOPS_AUTOMATED_MESSAGING: 'enabled', KAREOPS_WELCOME_AUTOMATION: 'enabled' })).toBe(true);
+    expect(automationSuspended('test', { KAREOPS_GENERAL_AUTOMATION: 'enabled' })).toBe(true);
+    expect(automationSuspended('test', { KAREOPS_AUTOMATED_MESSAGING: 'enabled', KAREOPS_GENERAL_AUTOMATION: 'true' })).toBe(true);
+    expect(automationSuspended('test', { KAREOPS_AUTOMATED_MESSAGING: 'enabled', KAREOPS_GENERAL_AUTOMATION: 'enabled' })).toBe(false);
     // Testing mode still wins over an explicit enable.
-    expect(automationSuspended('test', { KAREOPS_AUTOMATED_MESSAGING: 'enabled', KAREOPS_MANUAL_TESTING: 'on' })).toBe(true);
+    expect(automationSuspended('test', { KAREOPS_AUTOMATED_MESSAGING: 'enabled', KAREOPS_GENERAL_AUTOMATION: 'enabled', KAREOPS_MANUAL_TESTING: 'on' })).toBe(true);
+  });
+
+  it('enabling the welcome (global lock + welcome switch) leaves every automation, flow, AI reply and cron off', async () => {
+    vi.stubEnv('KAREOPS_MANUAL_TESTING', '');
+    vi.stubEnv('KAREOPS_AUTOMATED_MESSAGING', 'enabled');
+    vi.stubEnv('KAREOPS_WELCOME_AUTOMATION', 'enabled');
+    vi.stubEnv('KAREOPS_GENERAL_AUTOMATION', '');
+    await runAutomationsForTrigger({ accountId: 'acct', userId: 'u', contactId: 'ct-1', triggerType: 'new_message_received' } as never);
+    expect(await resumeAwaitingReply({ accountId: 'acct', contactId: 'ct-1' } as never)).toBe(false);
+    expect(await dispatchInboundToFlows({ accountId: 'acct', contactId: 'ct-1', isFirstInboundMessage: true } as never)).toMatchObject({ consumed: false });
+    await dispatchInboundToAiReply({ accountId: 'acct', conversationId: 'cv-1', contactId: 'ct-1' } as never);
+    vi.stubEnv('AUTOMATION_CRON_SECRET', 'cron-secret-for-test');
+    const res = await (await import('@/app/api/automations/cron/route')).GET(new Request('http://local.test/cron', { headers: { 'x-cron-secret': 'cron-secret-for-test' } }));
+    expect(await res.json()).toEqual({ suspended: 'automated_messaging_off' });
+    expect(adminCalls.count).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('switching testing mode off does not resume pending automations, flows or AI replies', async () => {

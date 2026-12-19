@@ -15,7 +15,7 @@ export interface KareOpsPolicyView {
   can_manage: boolean;
   /** Deployment-level manual testing mode (KAREOPS_MANUAL_TESTING). */
   manual_testing?: { enabled: boolean; recipients: string[] };
-  /** Automations, flows and AI auto-replies may run (KAREOPS_AUTOMATED_MESSAGING). */
+  /** Automations, flows and AI auto-replies may run (KAREOPS_AUTOMATED_MESSAGING + KAREOPS_GENERAL_AUTOMATION). */
   automated_messaging?: { enabled: boolean };
 }
 

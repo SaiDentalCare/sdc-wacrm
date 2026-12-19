@@ -21,6 +21,8 @@ export default defineConfig({
       // KareOps Connect: deployments keep automated messaging off unless
       // enabled; upstream engine suites test it switched on.
       KAREOPS_AUTOMATED_MESSAGING: "enabled",
+      // SDC Phase 6B.5: automations, flows and AI also need their own switch.
+      KAREOPS_GENERAL_AUTOMATION: "enabled",
       // KareOps Connect (SDC Phase 6A): deployments are free-only unless
       // paid messaging is enabled; upstream suites send templates and media.
       KAREOPS_PAID_MESSAGING: "enabled",

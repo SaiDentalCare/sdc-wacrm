@@ -75,7 +75,7 @@ export function ManualTestingBanner() {
         <FlaskConical />
         <AlertTitle>Automated messaging is off</AlertTitle>
         <AlertDescription>
-          Automations, flows, AI auto-replies and scheduled runs are switched off for this deployment (KAREOPS_AUTOMATED_MESSAGING).
+          Automations, flows, AI auto-replies and scheduled runs are switched off for this deployment (KAREOPS_AUTOMATED_MESSAGING and KAREOPS_GENERAL_AUTOMATION).
           Saved configurations are kept and do not run. Messages you send yourself work normally.
         </AlertDescription>
       </Alert>

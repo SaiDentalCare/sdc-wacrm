@@ -657,7 +657,7 @@ Checked under the reservation, immediately before the send, all refusals
 
 | Code | When |
 | --- | --- |
-| `welcome_disabled` | `KAREOPS_AUTOMATED_MESSAGING` and `KAREOPS_WELCOME_AUTOMATION` are not both `enabled` (both off by default). `KAREOPS_WELCOME_AUTOMATION` is read only by the welcome route, so it enables no other automation |
+| `welcome_disabled` | `KAREOPS_AUTOMATED_MESSAGING` and `KAREOPS_WELCOME_AUTOMATION` are not both `enabled` (both off by default). `KAREOPS_WELCOME_AUTOMATION` is read only by the welcome route, so it enables no other automation. Since SDC 6B.5 automations, flows, AI auto-replies and their crons additionally need `KAREOPS_GENERAL_AUTOMATION=enabled`, so the global lock set for the welcome starts none of them |
 | `welcome_not_eligible` | conversation not this contact's, trigger not a customer message here, STOP/START keyword, unsupported message, or an earlier customer message less than 24 h before the trigger |
 | `welcome_stale` | the trigger is more than 30 minutes old |
 | `welcome_staff_handling` | an assigned agent, or a staff (non-welcome, not failed) reply in the last 24 h |
