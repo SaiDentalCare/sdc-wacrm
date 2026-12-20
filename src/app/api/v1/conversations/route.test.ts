@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ eqCalls: [] as [string, unknown][] }));
+const mocks = vi.hoisted(() => ({
+  eqCalls: [] as [string, unknown][],
+  orderCalls: [] as [string, unknown][],
+  conversations: [] as { id: string }[],
+  message: null as { created_at: string } | null,
+  messageError: false,
+  scopes: ['conversations:read', 'messages:read'],
+}));
 
 function fakeSupabase() {
   const builder: Record<string, unknown> = {
@@ -10,10 +17,14 @@ function fakeSupabase() {
       return builder;
     },
     or: () => builder,
-    order: () => builder,
+    order: (column: string, options: unknown) => {
+      mocks.orderCalls.push([column, options]);
+      return builder;
+    },
     limit: () => builder,
+    maybeSingle: async () => ({ data: mocks.message, error: mocks.messageError ? { code: 'read_error' } : null }),
     then: (resolve: (v: { data: unknown[]; error: null }) => void) =>
-      resolve({ data: [], error: null }),
+      resolve({ data: mocks.conversations, error: null }),
   };
   return { from: () => builder };
 }
@@ -22,6 +33,7 @@ vi.mock('@/lib/auth/api-context', () => ({
   requireApiKey: vi.fn(async () => ({
     supabase: fakeSupabase(),
     accountId: 'account-1',
+    scopes: mocks.scopes,
   })),
 }));
 
@@ -46,5 +58,28 @@ describe('GET /api/v1/conversations', () => {
     );
     expect(res.status).toBe(200);
     expect(mocks.eqCalls).toContainEqual(['contact_id', contactId]);
+  });
+
+  it('reads the newest actual inbound in the canonical conversation, scoped by account and contact', async () => {
+    mocks.eqCalls.length = 0;
+    mocks.orderCalls.length = 0;
+    mocks.conversations = [{ id: 'canonical-conversation' }, { id: 'newer-conversation' }];
+    mocks.message = { created_at: '2026-12-20T01:30:00.000Z' };
+    const contactId = '3f2b8c1e-9a4d-4e2f-b6a1-0c9d8e7f6a5b';
+    const check = () => GET(new Request(`https://x.test/api/v1/conversations?view=service_window&contact_id=${contactId}`));
+    const res = await check();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ data: { contact_id: contactId, conversation_id: 'canonical-conversation', last_inbound_at: mocks.message.created_at } });
+    expect(mocks.eqCalls).toEqual([
+      ['account_id', 'account-1'], ['contact_id', contactId],
+      ['conversation_id', 'canonical-conversation'], ['sender_type', 'customer'],
+    ]);
+    expect(mocks.orderCalls).toEqual([
+      ['created_at', { ascending: true }], ['created_at', { ascending: false }],
+    ]);
+    mocks.messageError = true;
+    expect((await check()).status).toBe(503);
+    mocks.scopes = ['conversations:read'];
+    expect((await check()).status).toBe(403);
   });
 });

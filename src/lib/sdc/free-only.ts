@@ -40,7 +40,7 @@ export const SERVICE_WINDOW_MARGIN_MS = 60 * 60 * 1000;
 export const FREE_WINDOW_MS = SERVICE_WINDOW_MS - SERVICE_WINDOW_MARGIN_MS;
 
 export function freeOnlyMode(env: Record<string, string | undefined> = process.env): boolean {
-  return String(env.KAREOPS_PAID_MESSAGING ?? '').trim().toLowerCase() !== 'enabled';
+  return Boolean(env.SDC_ENV) || String(env.KAREOPS_PAID_MESSAGING ?? '').trim().toLowerCase() !== 'enabled';
 }
 
 export const FREE_ONLY_MESSAGES = {
@@ -95,16 +95,8 @@ export function freeWindowState(
   return { open, lastInboundAt: new Date(at).toISOString(), expiresAt: new Date(expires).toISOString() };
 }
 
-/**
- * Text needs a verified free window in the conversation being sent to.
- * Reads the newest inbound (customer) message; a read error refuses.
- */
-export async function assertFreeServiceWindow(
-  db: SupabaseClient,
-  conversationId: string,
-  options: { env?: Record<string, string | undefined>; now?: number } = {},
-): Promise<void> {
-  if (!freeOnlyMode(options.env)) return;
+/** Read the most recent stored customer message; an unavailable read refuses. */
+export async function readLatestInboundAt(db: SupabaseClient, conversationId: string): Promise<string | null> {
   const { data, error } = await db
     .from('messages')
     .select('created_at')
@@ -114,6 +106,15 @@ export async function assertFreeServiceWindow(
     .limit(1)
     .maybeSingle();
   if (error) throw refuse('service_window_unverified');
-  const row = data as { created_at?: string | null } | null;
-  if (!freeWindowState(row?.created_at ?? null, options.now).open) throw refuse('service_window_closed');
+  return data?.created_at ?? null;
+}
+
+/** Text needs a verified free window in the conversation being sent to. */
+export async function assertFreeServiceWindow(
+  db: SupabaseClient,
+  conversationId: string,
+  options: { env?: Record<string, string | undefined>; now?: number } = {},
+): Promise<void> {
+  if (!freeOnlyMode(options.env)) return;
+  if (!freeWindowState(await readLatestInboundAt(db, conversationId), options.now).open) throw refuse('service_window_closed');
 }

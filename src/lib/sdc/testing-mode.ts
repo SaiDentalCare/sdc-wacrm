@@ -41,9 +41,9 @@ export function testPhoneDigits(value: string): string | null {
 }
 
 export function manualTestingMode(env: Record<string, string | undefined> = process.env): ManualTestingMode {
-  const enabled = ON.has(String(env.KAREOPS_MANUAL_TESTING ?? '').trim().toLowerCase());
+  const enabled = Boolean(env.SDC_ENV) || ON.has(String(env.KAREOPS_MANUAL_TESTING ?? '').trim().toLowerCase());
   const recipients = new Set<string>();
-  if (enabled) {
+  if (enabled && (!env.SDC_ENV || env.SDC_ENV === 'development' || env.SDC_ENV === 'local')) {
     for (const entry of String(env.KAREOPS_TEST_RECIPIENTS ?? '').split(',')) {
       const digits = testPhoneDigits(entry);
       // An entry that is not a phone number is ignored, never widened.
@@ -73,7 +73,7 @@ export function assertManualTestingSend(
   const mode = manualTestingMode(env);
   if (!mode.enabled) return;
   // Read receipt / typing indicator: acknowledges an inbound message.
-  if (body.status === 'read' && body.type === undefined && body.to === undefined && body.recipient === undefined) return;
+  if (!env.SDC_ENV && body.status === 'read' && body.type === undefined && body.to === undefined && body.recipient === undefined) return;
 
   if (!SEND_TYPES.has(String(body.type ?? ''))) {
     throw refuse('testing_message_not_allowed', 'Manual testing mode allows only text messages, utility templates and reactions.');
@@ -127,7 +127,7 @@ export function manualTestingRefusal(
  * them off (fail closed), so switching testing mode off never resumes them.
  */
 export function automatedMessagingEnabled(env: Record<string, string | undefined> = process.env): boolean {
-  return String(env.KAREOPS_AUTOMATED_MESSAGING ?? '').trim().toLowerCase() === 'enabled';
+  return !env.SDC_ENV && String(env.KAREOPS_AUTOMATED_MESSAGING ?? '').trim().toLowerCase() === 'enabled';
 }
 
 /**

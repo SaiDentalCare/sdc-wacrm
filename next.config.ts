@@ -1,5 +1,8 @@
 import type { NextConfig } from "next";
 import createNextIntlPlugin from "next-intl/plugin";
+import { assertSdcEnvironment } from "./src/lib/sdc/environment";
+
+assertSdcEnvironment(process.env);
 
 const withNextIntl = createNextIntlPlugin("./src/i18n/request.ts");
 

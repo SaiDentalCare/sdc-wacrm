@@ -4,10 +4,14 @@
 // Keyset-paginated (newest first). Filters: `?status=` (open/pending/
 // closed) and `?contact_id=`. Each conversation embeds its contact +
 // tags via the shared CONVERSATION_SELECT.
+// `?view=service_window&contact_id=` reads the canonical conversation's
+// latest customer timestamp. It also requires the messages:read scope.
 // ============================================================
 
 import { requireApiKey } from '@/lib/auth/api-context';
-import { okList, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
+import { ok, okList, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
+import { hasScope } from '@/lib/api-keys/scopes';
+import { readLatestInboundAt } from '@/lib/sdc/free-only';
 import {
   parseListParams,
   keysetFilter,
@@ -30,6 +34,22 @@ export async function GET(request: Request) {
     const contactId = url.searchParams.get('contact_id');
     if (contactId && !isUuid(contactId)) {
       return fail('bad_request', "'contact_id' must be a contact id (UUID)", 400);
+    }
+    if (url.searchParams.get('view') === 'service_window') {
+      if (!contactId || status || cursor) return fail('bad_request', 'Service window lookup needs an unpaginated contact id', 400);
+      if (!hasScope(ctx.scopes, 'messages:read')) return fail('forbidden', "This API key is missing the 'messages:read' scope", 403);
+      // Use the same canonical conversation as inbound and resolveConversationByPhone.
+      const { data, error } = await ctx.supabase.from('conversations').select('id')
+        .eq('account_id', ctx.accountId).eq('contact_id', contactId)
+        .order('created_at', { ascending: true }).limit(1);
+      if (error) return fail('service_window_unverified', 'Failed to verify the service window', 503);
+      const conversationId = data?.[0]?.id ?? null;
+      try {
+        const lastInboundAt = conversationId ? await readLatestInboundAt(ctx.supabase, conversationId) : null;
+        return ok({ contact_id: contactId.toLowerCase(), conversation_id: conversationId, last_inbound_at: lastInboundAt });
+      } catch {
+        return fail('service_window_unverified', 'Failed to verify the service window', 503);
+      }
     }
 
     let query = ctx.supabase
