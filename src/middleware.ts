@@ -1,6 +1,6 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
-import { isHostedDevelopment, sessionCookieOptions } from '@/lib/sdc/environment';
+import { hostedConnectOrigin, sessionCookieOptions } from '@/lib/sdc/environment';
 
 const metaWebhook = '/api/whatsapp/webhook';
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -9,21 +9,17 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const providerRequest = pathname.startsWith('/api/v1/') ||
     (pathname === metaWebhook && ['GET', 'POST'].includes(request.method));
-  if (isHostedDevelopment(process.env)) {
-    const header = process.env.TRUSTED_CLIENT_IP_HEADER;
-    const ip = header && request.headers.get(header)?.trim();
-    const testers = (process.env.SDC_TESTER_IPS || '').split(',').map((value) => value.trim()).filter(Boolean);
-    if (request.headers.get('host') !== 'dev-connect.saidentalcare.in' || request.headers.get('x-forwarded-proto') !== 'https' ||
-        (!providerRequest && (!ip || ip.includes(',') || !testers.includes(ip)))) {
-      return new NextResponse('Development access is restricted', { status: 403, headers: { 'Cache-Control': 'private, no-store' } });
-    }
+  const hostedOrigin = hostedConnectOrigin(process.env);
+  const host = request.headers.get('host')?.toLowerCase().replace(/:443$/, '');
+  // Vercel enforces HTTPS before middleware. No forwarded header grants access.
+  if (hostedOrigin && host !== new URL(hostedOrigin).host) {
+    return new NextResponse('Unexpected application host', { status: 403, headers: { 'Cache-Control': 'private, no-store' } });
   }
   // These endpoints have their own API-key or raw-signature authentication.
   if (providerRequest) return NextResponse.next();
   if (pathname.startsWith('/api/') && !safeMethods.has(request.method)) {
     const origin = request.headers.get('origin');
-    const expected = process.env.SDC_ENV === 'production' ? 'https://connect.saidentalcare.in'
-      : isHostedDevelopment(process.env) ? 'https://dev-connect.saidentalcare.in' : request.nextUrl.origin;
+    const expected = hostedOrigin ?? request.nextUrl.origin;
     if (origin !== expected) return NextResponse.json({ error: 'Untrusted request origin' }, { status: 403 });
   }
   let supabaseResponse = NextResponse.next({ request })
@@ -78,7 +74,8 @@ export async function middleware(request: NextRequest) {
     request.nextUrl.pathname === '/signup' ||
     request.nextUrl.pathname === '/forgot-password'
   )) {
-    const url = request.nextUrl.clone()
+    const url = new URL('/dashboard', hostedOrigin ?? request.nextUrl.origin)
+    url.search = request.nextUrl.search
     const inviteToken = request.nextUrl.searchParams.get('invite')
     if (
       inviteToken &&
@@ -99,8 +96,8 @@ export async function middleware(request: NextRequest) {
   // middleware.test.ts reads that directory and fails on a missing one.
   const protectedPaths = ['/dashboard', '/inbox', '/contacts', '/pipelines', '/broadcasts', '/automations', '/flows', '/agents', '/notifications', '/settings']
   if (!user && protectedPaths.some(path => request.nextUrl.pathname.startsWith(path))) {
-    const url = request.nextUrl.clone()
-    url.pathname = '/login'
+    const url = new URL('/login', hostedOrigin ?? request.nextUrl.origin)
+    url.search = request.nextUrl.search
     return withRefreshedCookies(NextResponse.redirect(url))
   }
 

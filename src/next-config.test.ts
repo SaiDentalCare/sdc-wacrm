@@ -9,8 +9,7 @@ vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://config-dev.supabase.co');
 vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'synthetic-anon');
 vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'synthetic-service-role');
 vi.stubEnv('SDC_SUPABASE_TEST_MAIL_ENFORCED', 'true');
-vi.stubEnv('TRUSTED_CLIENT_IP_HEADER', 'x-real-ip');
-vi.stubEnv('SDC_TESTER_IPS', '192.0.2.8');
+vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'https://dev-connect.saidentalcare.in');
 const { default: nextConfig } = await import('../next.config').finally(() => vi.unstubAllEnvs());
 
 async function cacheControlFor(pathname: string) {

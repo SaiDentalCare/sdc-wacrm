@@ -35,6 +35,17 @@ export interface ManualTestingMode {
 const ON = new Set(['on', 'true', '1', 'yes']);
 const PHONE_DIGITS = /^[1-9]\d{7,14}$/;
 
+function outboundRestriction(env: Record<string, string | undefined>): string | null {
+  if (!env.SDC_ENV) return null;
+  if (isHostedDevelopment(env) || env.SDC_ENV === 'production') {
+    return 'WhatsApp is inbound-only on this deployment pending verification of no-charge outbound sending.';
+  }
+  if (!ON.has(String(env.SDC_MESSAGING_ENABLED ?? '').trim().toLowerCase())) {
+    return 'Outbound messaging is disabled on this deployment.';
+  }
+  return null;
+}
+
 /** Digits of an E.164-ish number, or null when it cannot be one. */
 export function testPhoneDigits(value: string): string | null {
   const digits = String(value ?? '').trim().replace(/[\s()+-]/g, '');
@@ -45,7 +56,7 @@ export function manualTestingMode(env: Record<string, string | undefined> = proc
   const enabled = Boolean(env.SDC_ENV) || ON.has(String(env.KAREOPS_MANUAL_TESTING ?? '').trim().toLowerCase());
   const recipients = new Set<string>();
   // Hosted acceptance is inbound-only until service-message pricing is accounted for.
-  if (enabled && !isHostedDevelopment(env) && (!env.SDC_ENV || env.SDC_ENV === 'development' || env.SDC_ENV === 'local')) {
+  if (enabled && !outboundRestriction(env) && (!env.SDC_ENV || env.SDC_ENV === 'development' || env.SDC_ENV === 'local')) {
     for (const entry of String(env.KAREOPS_TEST_RECIPIENTS ?? '').split(',')) {
       const digits = testPhoneDigits(entry);
       // An entry that is not a phone number is ignored, never widened.
@@ -74,6 +85,8 @@ export function assertManualTestingSend(
 ): void {
   const mode = manualTestingMode(env);
   if (!mode.enabled) return;
+  const restriction = outboundRestriction(env);
+  if (restriction) throw refuse('testing_message_not_allowed', restriction);
   // Read receipt / typing indicator: acknowledges an inbound message.
   if (!env.SDC_ENV && body.status === 'read' && body.type === undefined && body.to === undefined && body.recipient === undefined) return;
 
@@ -91,6 +104,8 @@ export function assertManualTestingSend(
 export function assertTestRecipient(phone: string, env: Record<string, string | undefined> = process.env): void {
   const mode = manualTestingMode(env);
   if (!mode.enabled) return;
+  const restriction = outboundRestriction(env);
+  if (restriction) throw refuse('testing_message_not_allowed', restriction);
   const digits = testPhoneDigits(phone);
   if (!digits || !mode.recipients.has(digits)) {
     throw refuse('testing_recipient_not_allowed', 'Manual testing mode: this number is not on the test recipient list. Nothing was sent.');
@@ -108,6 +123,8 @@ export function manualTestingRefusal(
   env: Record<string, string | undefined> = process.env,
 ): KareOpsPolicyError | null {
   if (!isManualTesting(env)) return null;
+  const restriction = outboundRestriction(env);
+  if (restriction) return refuse('testing_message_not_allowed', restriction);
   if (message.messageType === 'text') return null;
   if (message.messageType !== 'template') {
     return refuse('testing_message_not_allowed', 'Manual testing mode allows only text messages and approved utility templates.');

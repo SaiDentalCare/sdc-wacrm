@@ -6,6 +6,12 @@ export function isHostedDevelopment(env: Environment) {
   return env.SDC_ENV === 'development' && env.NODE_ENV === 'production';
 }
 
+export function hostedConnectOrigin(env: Environment) {
+  if (env.NODE_ENV !== 'production') return null;
+  if (env.SDC_ENV === 'production') return 'https://connect.saidentalcare.in';
+  return isHostedDevelopment(env) ? 'https://dev-connect.saidentalcare.in' : null;
+}
+
 export function assertSdcEnvironment(env: Environment) {
   const profile = env.SDC_ENV;
   const production = profile === 'production';
@@ -23,9 +29,10 @@ export function assertSdcEnvironment(env: Environment) {
     throw new Error('Select separate verified Supabase projects and the matching project credentials.');
   }
   if (!production && env.SDC_SUPABASE_TEST_MAIL_ENFORCED !== 'true') {
-    throw new Error('Verify recipient restrictions for development Supabase Auth email before enabling KareOps.');
+    throw new Error('Verify invite-only development Supabase Auth and test email recipient restrictions before enabling KareOps.');
   }
-  if (isHostedDevelopment(env) && (!/^[a-z0-9-]+$/.test(env.TRUSTED_CLIENT_IP_HEADER || '') || !env.SDC_TESTER_IPS?.trim())) {
-    throw new Error('Configure trusted tester ingress for hosted KareOps development.');
+  const origin = hostedConnectOrigin(env);
+  if (origin && env.NEXT_PUBLIC_SITE_URL !== origin) {
+    throw new Error('NEXT_PUBLIC_SITE_URL must match the canonical HTTPS KareOps origin.');
   }
 }

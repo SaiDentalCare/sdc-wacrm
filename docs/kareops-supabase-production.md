@@ -204,7 +204,6 @@ META_APP_SECRET=<Meta app secret>
 NEXT_PUBLIC_SITE_URL=https://<inbox-subdomain>
 NEXT_PUBLIC_APP_LOCALE=en
 ALLOWED_INVITE_HOSTS=<inbox-subdomain host, no scheme>
-# TRUSTED_CLIENT_IP_HEADER=x-forwarded-for            # only if Hostinger's proxy overwrites/appends it (docs/docker.md)
 
 # ---- Scheduled work (cron: GET with header x-cron-secret) ----
 AUTOMATION_CRON_SECRET=<openssl rand -hex 32>

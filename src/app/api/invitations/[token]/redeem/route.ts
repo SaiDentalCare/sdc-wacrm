@@ -12,7 +12,7 @@
 //   - SQLSTATE 23505 → 409 (caller's account already has data /
 //     they're already in this or another shared account)
 //
-// Rate limit (per IP) is the same shape as peek but tighter —
+// An ingress backstop protects auth lookup. Redemption is limited per user —
 // a successful redeem changes data, and the RPC's data-loss
 // guard makes brute-force retries pointless past a few attempts.
 // ============================================================
@@ -54,8 +54,8 @@ export async function POST(
   { params }: { params: Promise<{ token: string }> },
 ) {
   const ip = getClientIp(request);
-  const limit = checkRateLimit(`redeem:${ip}`, RATE_LIMITS.invitationRedeem);
-  if (!limit.success) return rateLimitResponse(limit);
+  const ingress = checkRateLimit(`redeem-ingress:${ip}`, RATE_LIMITS.invitationPeek);
+  if (!ingress.success) return rateLimitResponse(ingress);
 
   const { token } = await params;
   if (!token || typeof token !== "string") {
@@ -76,6 +76,9 @@ export async function POST(
   if (!user) {
     return NextResponse.json({ error: t('common.unauthorized') }, { status: 401 });
   }
+
+  const limit = checkRateLimit(`redeem:${user.id}`, RATE_LIMITS.invitationRedeem);
+  if (!limit.success) return rateLimitResponse(limit);
 
   const { data: accountId, error } = await supabase.rpc("redeem_invitation", {
     p_token_hash: hashInviteToken(token),

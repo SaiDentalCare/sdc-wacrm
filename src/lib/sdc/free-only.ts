@@ -4,8 +4,8 @@
 // While free-only mode is on (the default), the only message this
 // deployment sends to a contact is a free-form TEXT message inside a
 // verified customer service window, shortened by a one-hour safety margin
-// (23 hours after the contact's last inbound message). Meta does not
-// charge for those. Everything that can be charged is refused BEFORE Meta
+// (23 hours after the contact's last inbound message). Meta's service-message
+// allowance is separate. Templates and other message types are refused BEFORE Meta
 // is contacted:
 //   - templates of any category (utility, marketing, authentication),
 //     and so broadcasts and template automations;

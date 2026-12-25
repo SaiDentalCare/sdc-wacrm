@@ -49,24 +49,26 @@ beforeEach(() => {
 
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllEnvs(); });
 
-it('requires a trusted tester on hosted development and preserves API-key and Meta webhook authentication paths', async () => {
-  vi.stubEnv('SDC_ENV', 'development');
+it.each([['development', 'dev-connect.saidentalcare.in'], ['production', 'connect.saidentalcare.in']])(
+  'requires login without a tester IP and preserves provider authentication in %s', async (profile, host) => {
+  vi.stubEnv('SDC_ENV', profile);
   vi.stubEnv('NODE_ENV', 'production');
-  vi.stubEnv('TRUSTED_CLIENT_IP_HEADER', 'x-real-ip');
-  vi.stubEnv('SDC_TESTER_IPS', '192.0.2.8');
-  const host = 'dev-connect.saidentalcare.in';
-  const headers = { host, 'x-forwarded-proto': 'https', 'x-real-ip': '192.0.2.8' };
+  const headers = { host };
   const send = (path: string, method = 'GET', overrides: Record<string, string> = {}) =>
     middleware(new NextRequest(`https://${host}${path}`, { method, headers: { ...headers, ...overrides } }));
   expect((await send('/login')).status).toBe(200);
-  expect((await send('/login', 'GET', { 'x-real-ip': '192.0.2.8, 192.0.2.9' })).status).toBe(403);
-  expect((await send('/login', 'GET', { host: 'temporary.example.test' })).status).toBe(403);
-  expect((await send('/login', 'GET', { 'x-forwarded-proto': 'http' })).status).toBe(403);
+  const redirect = await send('/inbox', 'GET', { 'x-forwarded-host': 'temporary.example.test', 'x-forwarded-proto': 'http' });
+  expect(redirect.status).toBe(307);
+  expect(redirect.headers.get('location')).toBe(`https://${host}/login`);
+  expect((await send('/login', 'GET', { host: 'temporary.example.test', 'x-forwarded-host': host })).status).toBe(403);
   expect((await send('/api/whatsapp/send', 'POST', { origin: 'https://admin.saidentalcare.in' })).status).toBe(403);
   expect((await send('/api/whatsapp/send', 'POST')).status).toBe(403);
-  expect((await send('/api/whatsapp/webhook', 'POST', { 'x-real-ip': '192.0.2.9' })).status).toBe(200);
-  expect((await send('/api/v1/messages', 'POST', { 'x-real-ip': '192.0.2.9' })).status).toBe(200);
-  expect((await send('/api/whatsapp/webhook/other', 'POST', { 'x-real-ip': '192.0.2.9' })).status).toBe(403);
+  expect((await send('/api/whatsapp/send', 'POST', { origin: `https://${host}` })).status).toBe(401);
+  expect((await send('/api/whatsapp/webhook', 'POST')).status).toBe(200);
+  expect((await send('/api/v1/messages', 'POST')).status).toBe(200);
+  expect((await send('/api/whatsapp/webhook/other', 'POST')).status).toBe(403);
+  mockUser = { id: 'tester' };
+  expect((await send('/inbox', 'GET', { 'x-real-ip': '192.0.2.9' })).status).toBe(200);
 });
 
 const ROTATED = {

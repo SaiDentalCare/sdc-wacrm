@@ -20,6 +20,7 @@
  * runtimes that don't keep timers alive across requests.
  */
 
+import { isIP } from 'node:net';
 import { NextResponse } from 'next/server';
 import { getT } from '@/lib/i18n/translate';
 
@@ -93,40 +94,14 @@ export function checkRateLimit(
 }
 
 const UNKNOWN_CLIENT_IP = 'unknown';
-const HEADER_NAME_PATTERN = /^[a-z0-9-]+$/;
-
-function rightmostHop(forwardedFor: string): string | null {
-  const hops = forwardedFor
-    .split(',')
-    .map((hop) => hop.trim())
-    .filter(Boolean);
-  return hops[hops.length - 1] ?? null;
-}
-
-function readClientIpHeader(request: Request, header: string): string | null {
-  const value = request.headers.get(header);
-  if (!value) return null;
-  if (header === 'x-forwarded-for') return rightmostHop(value);
-  return value.trim() || null;
-}
-
-/**
- * Standard 429 response with the headers clients expect (RFC 6585 +
- * draft-ietf-httpapi-ratelimit-headers). Callers just `return` this.
- */
+/** Only Vercel's own single-address client header can distinguish anonymous peers. */
 export function getClientIp(request: Request): string {
-  const trustedHeader = process.env.TRUSTED_CLIENT_IP_HEADER?.trim().toLowerCase();
-  if (trustedHeader) {
-    if (!HEADER_NAME_PATTERN.test(trustedHeader)) return UNKNOWN_CLIENT_IP;
-    return readClientIpHeader(request, trustedHeader) ?? UNKNOWN_CLIENT_IP;
-  }
-  return (
-    readClientIpHeader(request, 'x-real-ip') ??
-    readClientIpHeader(request, 'x-forwarded-for') ??
-    UNKNOWN_CLIENT_IP
-  );
+  if (process.env.VERCEL !== '1') return UNKNOWN_CLIENT_IP;
+  const address = request.headers.get('x-vercel-forwarded-for')?.trim();
+  return address && isIP(address) ? address : UNKNOWN_CLIENT_IP;
 }
 
+/** Standard 429 response with retry and rate-limit headers. */
 export function rateLimitResponse(result: RateLimitResult): NextResponse {
   const retryAfterSec = Math.max(1, Math.ceil((result.reset - Date.now()) / 1000));
   return NextResponse.json(
@@ -170,7 +145,7 @@ export const RATE_LIMITS = {
    *  enabling brute-force token enumeration. With 256-bit tokens the
    *  enumeration risk is theoretical; this is belt-and-braces. */
   invitationPeek: { limit: 30, windowMs: 60_000 },
-  /** Invitation redeem (authed, per-IP+user). Tighter than peek —
+  /** Invitation redeem (per authenticated user). Tighter than peek —
    *  successful redemption mutates two profiles and an invite row, so
    *  the abuse surface is "spam join attempts." */
   invitationRedeem: { limit: 10, windowMs: 60_000 },
