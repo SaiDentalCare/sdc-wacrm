@@ -15,6 +15,11 @@ it('requires a separate test project and recipient-restricted Auth SMTP', () => 
   expect(() => assertSdcEnvironment(env)).not.toThrow();
   expect(() => assertSdcEnvironment({ ...env, NEXT_PUBLIC_SUPABASE_URL: production })).toThrow();
   expect(() => assertSdcEnvironment({ ...env, SDC_SUPABASE_TEST_MAIL_ENFORCED: 'false' })).toThrow();
+  const hosted = { ...env, SDC_ENV: 'development', NODE_ENV: 'production', TRUSTED_CLIENT_IP_HEADER: 'x-real-ip', SDC_TESTER_IPS: '192.0.2.8' };
+  expect(() => assertSdcEnvironment(hosted)).not.toThrow();
+  expect(() => assertSdcEnvironment({ ...hosted, TRUSTED_CLIENT_IP_HEADER: '' })).toThrow(/trusted tester ingress/);
+  expect(() => assertSdcEnvironment({ ...hosted, NEXT_PUBLIC_SUPABASE_URL: production })).toThrow();
+  expect(() => assertSdcEnvironment({ ...hosted, SDC_ENV: 'local' })).toThrow();
 });
 
 it('enforces test recipients and keeps automation and paid messaging off', () => {
@@ -23,6 +28,7 @@ it('enforces test recipients and keeps automation and paid messaging off', () =>
     KAREOPS_AUTOMATED_MESSAGING: 'enabled', KAREOPS_PAID_MESSAGING: 'enabled',
   };
   expect(() => assertManualTestingSend({ type: 'text', to: '919000000001' }, env)).not.toThrow();
+  expect(() => assertManualTestingSend({ type: 'text', to: '919000000001' }, { ...env, NODE_ENV: 'production' })).toThrow();
   expect(() => assertManualTestingSend({ type: 'text', to: '919000000002' }, env)).toThrow();
   expect(() => assertManualTestingSend({ status: 'read' }, env)).toThrow();
   expect(automatedMessagingEnabled(env)).toBe(false);

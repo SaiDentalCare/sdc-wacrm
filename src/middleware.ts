@@ -1,13 +1,38 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { isHostedDevelopment, sessionCookieOptions } from '@/lib/sdc/environment';
+
+const metaWebhook = '/api/whatsapp/webhook';
+const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 export async function middleware(request: NextRequest) {
+  const { pathname } = request.nextUrl;
+  const providerRequest = pathname.startsWith('/api/v1/') ||
+    (pathname === metaWebhook && ['GET', 'POST'].includes(request.method));
+  if (isHostedDevelopment(process.env)) {
+    const header = process.env.TRUSTED_CLIENT_IP_HEADER;
+    const ip = header && request.headers.get(header)?.trim();
+    const testers = (process.env.SDC_TESTER_IPS || '').split(',').map((value) => value.trim()).filter(Boolean);
+    if (request.headers.get('host') !== 'dev-connect.saidentalcare.in' || request.headers.get('x-forwarded-proto') !== 'https' ||
+        (!providerRequest && (!ip || ip.includes(',') || !testers.includes(ip)))) {
+      return new NextResponse('Development access is restricted', { status: 403, headers: { 'Cache-Control': 'private, no-store' } });
+    }
+  }
+  // These endpoints have their own API-key or raw-signature authentication.
+  if (providerRequest) return NextResponse.next();
+  if (pathname.startsWith('/api/') && !safeMethods.has(request.method)) {
+    const origin = request.headers.get('origin');
+    const expected = process.env.SDC_ENV === 'production' ? 'https://connect.saidentalcare.in'
+      : isHostedDevelopment(process.env) ? 'https://dev-connect.saidentalcare.in' : request.nextUrl.origin;
+    if (origin !== expected) return NextResponse.json({ error: 'Untrusted request origin' }, { status: 403 });
+  }
   let supabaseResponse = NextResponse.next({ request })
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
+      cookieOptions: sessionCookieOptions,
       cookies: {
         getAll() {
           return request.cookies.getAll()
@@ -16,7 +41,7 @@ export async function middleware(request: NextRequest) {
           cookiesToSet.forEach(({ name, value, options }) => request.cookies.set(name, value))
           supabaseResponse = NextResponse.next({ request })
           cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options)
+            supabaseResponse.cookies.set(name, value, { ...options, ...(process.env.NODE_ENV === 'production' ? { secure: true } : {}) })
           )
         },
       },
@@ -92,6 +117,6 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico).*)',
   ],
 }

@@ -1,6 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { getPathMatch } from "next/dist/shared/lib/router/utils/path-match";
-import nextConfig from "../next.config";
+
+vi.stubEnv('SDC_ENV', 'development');
+vi.stubEnv('NODE_ENV', 'production');
+vi.stubEnv('SDC_SUPABASE_PRODUCTION_URL', 'https://config-prod.supabase.co');
+vi.stubEnv('SDC_SUPABASE_DEVELOPMENT_URL', 'https://config-dev.supabase.co');
+vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://config-dev.supabase.co');
+vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'synthetic-anon');
+vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'synthetic-service-role');
+vi.stubEnv('SDC_SUPABASE_TEST_MAIL_ENFORCED', 'true');
+vi.stubEnv('TRUSTED_CLIENT_IP_HEADER', 'x-real-ip');
+vi.stubEnv('SDC_TESTER_IPS', '192.0.2.8');
+const { default: nextConfig } = await import('../next.config').finally(() => vi.unstubAllEnvs());
 
 async function cacheControlFor(pathname: string) {
   const rules = (await nextConfig.headers?.()) ?? [];

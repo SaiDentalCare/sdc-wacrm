@@ -4,6 +4,8 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { createClient } from "@/lib/supabase/client";
 import {
   CONVERSATION_SELECT,
+  INBOX_PAGE_SIZE,
+  inboxCursorFilter,
   matchesContactFilters,
   normalizeConversations,
 } from "@/lib/inbox/conversations";
@@ -30,7 +32,8 @@ interface ConversationListProps {
   activeConversationId: string | null;
   onSelect: (conversation: Conversation) => void;
   conversations: Conversation[];
-  onConversationsLoaded: (conversations: Conversation[]) => void;
+  onConversationsLoaded: (conversations: Conversation[], append?: boolean) => void;
+  deepLinkId?: string | null;
   /**
    * Increment to force the fetch effect below to refire. The parent
    * bumps this on realtime reconnect / tab visibility → visible so the
@@ -49,11 +52,24 @@ const STATUS_COLORS: Record<ConversationStatus, string> = {
 };
 
 
+async function readPage(cursor: Conversation | null) {
+  let query = createClient().from('conversations').select(CONVERSATION_SELECT)
+    .order('last_message_at', { ascending: false, nullsFirst: false }).order('id', { ascending: false })
+    .limit(INBOX_PAGE_SIZE + 1);
+  if (cursor) query = query.or(inboxCursorFilter(cursor));
+  const { data, error } = await query;
+  if (error) throw error;
+  const rows = normalizeConversations(data ?? []);
+  const items = rows.slice(0, INBOX_PAGE_SIZE);
+  return { items, next: rows.length > INBOX_PAGE_SIZE ? items[items.length - 1] : null };
+}
+
 export function ConversationList({
   activeConversationId,
   onSelect,
   conversations,
   onConversationsLoaded,
+  deepLinkId,
   resyncToken = 0,
   initialFilter = "all",
   onNewConversation,
@@ -82,6 +98,12 @@ export function ConversationList({
     return () => window.clearInterval(id);
   }, []);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [pageFailed, setPageFailed] = useState(false);
+  const [cursor, setCursor] = useState<Conversation | null>(null);
+  const generation = useRef(0);
+  const loadingPage = useRef(false);
+  const deepLink = useRef(deepLinkId);
   // Contact-based filters (issue #272). Tags use OR logic (a conversation
   // matches if its contact carries any selected tag), consistent with
   // Broadcast audience filtering. Company is an exact match on the field.
@@ -106,41 +128,52 @@ export function ConversationList({
     onConversationsLoadedRef.current = onConversationsLoaded;
   });
 
+  useEffect(() => { deepLink.current = deepLinkId; }, [deepLinkId]);
   useEffect(() => {
-    const supabase = createClient();
-    let cancelled = false;
-
-    (async () => {
-      const { data, error } = await supabase
-        .from("conversations")
-        .select(CONVERSATION_SELECT)
-        .order("last_message_at", { ascending: false });
-
-      if (cancelled) return;
-
-      if (error) {
-        // Supabase errors have non-enumerable properties — log fields explicitly
-        console.error("Failed to fetch conversations:", {
-          message: error.message,
-          details: error.details,
-          hint: error.hint,
-          code: error.code,
-        });
-        setLoading(false);
-        return;
+    const run = ++generation.current;
+    loadingPage.current = true;
+    void (async () => {
+      const { items, next } = await readPage(null);
+      const id = deepLink.current;
+      if (id && /^[a-f\d-]{36}$/i.test(id) && !items.some((item) => item.id === id)) {
+        const { data } = await createClient().from('conversations').select(CONVERSATION_SELECT).eq('id', id).maybeSingle();
+        if (data) items.push(...normalizeConversations([data]));
       }
-
-      onConversationsLoadedRef.current(normalizeConversations(data ?? []));
+      if (generation.current !== run) return;
+      setCursor(next);
+      setPageFailed(false);
+      onConversationsLoadedRef.current(items);
+    })().catch(() => {
+      if (generation.current === run) setPageFailed(true);
+    }).finally(() => {
+      if (generation.current !== run) return;
+      loadingPage.current = false;
       setLoading(false);
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-    // `resyncToken` is included so the parent can force a refetch when
-    // the realtime channel reconnects or the tab regains focus — catches
-    // up on any events sent while the WS was disconnected or throttled.
+      setLoadingMore(false);
+    });
+    return () => { generation.current++; };
   }, [resyncToken]);
+
+  const loadMore = async () => {
+    if (loadingPage.current) return;
+    const run = generation.current;
+    loadingPage.current = true;
+    setLoadingMore(true);
+    try {
+      const { items, next } = await readPage(cursor);
+      if (generation.current !== run) return;
+      onConversationsLoadedRef.current(items, Boolean(cursor));
+      setCursor(next);
+      setPageFailed(false);
+    } catch {
+      if (generation.current === run) setPageFailed(true);
+    } finally {
+      if (generation.current === run) {
+        loadingPage.current = false;
+        setLoadingMore(false);
+      }
+    }
+  };
 
   // Tag definitions for the filter picker — loaded once so labels/colours
   // stay stable regardless of which conversations happen to be loaded.
@@ -427,7 +460,7 @@ export function ConversationList({
           <div className="flex items-center justify-center py-12">
             <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
           </div>
-        ) : filtered.length === 0 ? (
+        ) : filtered.length === 0 && !cursor && !pageFailed ? (
           <div className="px-4 py-12 text-center">
             <p className="text-sm text-muted-foreground">{t("noConversations")}</p>
           </div>
@@ -443,6 +476,11 @@ export function ConversationList({
               />
             ))}
           </div>
+        )}
+        {!loading && (cursor || pageFailed) && (
+          <button type="button" className="w-full p-3 text-sm text-primary" disabled={loadingMore} onClick={() => void loadMore()}>
+            {loadingMore ? t('loadingConversations') : pageFailed ? t('retryConversations') : t('loadMoreConversations')}
+          </button>
         )}
       </ScrollArea>
     </div>

@@ -34,7 +34,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Install dependencies
@@ -54,4 +54,13 @@ jobs:
         run: npm test
 
       - name: Build
+        env:
+          SDC_ENV: development
+          SDC_SUPABASE_PRODUCTION_URL: https://ci-production.supabase.co
+          SDC_SUPABASE_DEVELOPMENT_URL: https://ci-development.supabase.co
+          NEXT_PUBLIC_SUPABASE_URL: https://ci-development.supabase.co
+          SUPABASE_SERVICE_ROLE_KEY: ci-dummy-service-key
+          SDC_SUPABASE_TEST_MAIL_ENFORCED: 'true'
+          TRUSTED_CLIENT_IP_HEADER: x-real-ip
+          SDC_TESTER_IPS: 192.0.2.8
         run: npm run build

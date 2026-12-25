@@ -9,6 +9,18 @@ import type { Conversation, Contact, Tag } from "@/types";
 export const CONVERSATION_SELECT =
   "*, contact:contacts(*, contact_tags(tags(*)))";
 
+export const INBOX_PAGE_SIZE = 50;
+
+/** Cursor for descending activity/id with unmessaged conversations last. */
+export function inboxCursorFilter(cursor: { id: string; last_message_at?: string | null }) {
+  if (!/^[a-f\d-]{36}$/i.test(cursor.id)) throw new Error('Invalid inbox cursor');
+  if (cursor.last_message_at == null) return `and(last_message_at.is.null,id.lt.${cursor.id})`;
+  if (!/^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})$/.test(cursor.last_message_at) ||
+      !Number.isFinite(Date.parse(cursor.last_message_at))) throw new Error('Invalid inbox cursor');
+  const at = cursor.last_message_at;
+  return `last_message_at.lt.${at},and(last_message_at.eq.${at},id.lt.${cursor.id}),last_message_at.is.null`;
+}
+
 /** Raw shape returned by {@link CONVERSATION_SELECT} before flattening. */
 type RawContact = Contact & { contact_tags?: { tags: Tag | null }[] };
 type RawConversation = Omit<Conversation, "contact"> & {

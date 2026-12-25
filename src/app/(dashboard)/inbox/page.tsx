@@ -423,8 +423,12 @@ function InboxPageInner() {
   }, []);
 
   const handleConversationsLoaded = useCallback(
-    (loaded: Conversation[]) => {
-      setConversations(loaded);
+    (loaded: Conversation[], append = false) => {
+      setConversations((previous) => {
+        if (!append) return loaded;
+        const ids = new Set(previous.map((item) => item.id));
+        return [...previous, ...loaded.filter((item) => !ids.has(item.id))];
+      });
       // Resolve a pending deep-link here rather than in an effect — this
       // is an event handler, so the setState calls below are allowed by
       // react-hooks/set-state-in-effect. Runs once per ?c=<id> URL value
@@ -647,6 +651,7 @@ function InboxPageInner() {
             onSelect={handleSelectConversation}
             conversations={conversations}
             onConversationsLoaded={handleConversationsLoaded}
+            deepLinkId={deepLinkConvId}
             resyncToken={resyncToken}
             initialFilter={parseInboxFilter(searchParams.get("filter"))}
             onNewConversation={handleOpenNewConversation}

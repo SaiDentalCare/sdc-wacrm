@@ -15,9 +15,8 @@ import { HEARTBEAT_MS, IDLE_AFTER_MS, type StoredPresence } from "@/lib/presence
  * The client only ever reports 'online' or 'away':
  *   - 'away'   when the tab is hidden, or no user input for IDLE_AFTER_MS
  *   - 'online' otherwise
- * It keeps heartbeating while away (so the row stays fresh, i.e. not
- * offline). When the tab closes the beats simply stop and viewers derive
- * 'offline' from staleness — no unreliable unload write needed.
+ * A hidden tab reports away on the transition and pauses periodic writes.
+ * Viewers derive offline from staleness until the tab is visible again.
  */
 export function PresenceHeartbeat() {
   const { accountId } = useAuth();
@@ -88,7 +87,9 @@ export function PresenceHeartbeat() {
     window.addEventListener("focus", onReturn);
 
     void beat();
-    const interval = setInterval(() => void beat(), HEARTBEAT_MS);
+    const interval = setInterval(() => {
+      if (!document.hidden) void beat();
+    }, HEARTBEAT_MS);
 
     return () => {
       cancelled = true;

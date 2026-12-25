@@ -24,6 +24,7 @@
 // ============================================================
 
 import { KareOpsPolicyError } from './policy';
+import { isHostedDevelopment } from './environment';
 
 export interface ManualTestingMode {
   enabled: boolean;
@@ -43,7 +44,8 @@ export function testPhoneDigits(value: string): string | null {
 export function manualTestingMode(env: Record<string, string | undefined> = process.env): ManualTestingMode {
   const enabled = Boolean(env.SDC_ENV) || ON.has(String(env.KAREOPS_MANUAL_TESTING ?? '').trim().toLowerCase());
   const recipients = new Set<string>();
-  if (enabled && (!env.SDC_ENV || env.SDC_ENV === 'development' || env.SDC_ENV === 'local')) {
+  // Hosted acceptance is inbound-only until service-message pricing is accounted for.
+  if (enabled && !isHostedDevelopment(env) && (!env.SDC_ENV || env.SDC_ENV === 'development' || env.SDC_ENV === 'local')) {
     for (const entry of String(env.KAREOPS_TEST_RECIPIENTS ?? '').split(',')) {
       const digits = testPhoneDigits(entry);
       // An entry that is not a phone number is ignored, never widened.
