@@ -22,7 +22,8 @@ import {
   policyDefaults,
   type KareOpsPolicyRow,
 } from '@/lib/sdc/policy';
-import { generalAutomationEnabled, manualTestingMode } from '@/lib/sdc/testing-mode';
+import { generalAutomationEnabled, manualTestingMode, accountOutboundAvailability } from '@/lib/sdc/testing-mode';
+import { freeOnlyMode } from '@/lib/sdc/free-only';
 
 const FIELDS = ['marketing_enabled', 'outbound_media_enabled', 'external_ai_enabled'] as const;
 
@@ -38,6 +39,7 @@ async function view(accountId: string) {
   const defaults = policyDefaults();
   const testing = manualTestingMode();
   return {
+    outbound_messaging: { ...await accountOutboundAvailability(supabaseAdmin(), accountId), serviceWindowOnly: freeOnlyMode() },
     // Deployment setting (read-only here). Only the last four digits of
     // each test number leave the server.
     manual_testing: {

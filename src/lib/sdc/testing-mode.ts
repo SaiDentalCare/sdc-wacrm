@@ -25,6 +25,7 @@
 
 import { KareOpsPolicyError } from './policy';
 import { isHostedDevelopment } from './environment';
+import type { SupabaseClient } from '@supabase/supabase-js';
 
 export interface ManualTestingMode {
   enabled: boolean;
@@ -37,13 +38,140 @@ const PHONE_DIGITS = /^[1-9]\d{7,14}$/;
 
 function outboundRestriction(env: Record<string, string | undefined>): string | null {
   if (!env.SDC_ENV) return null;
-  if (isHostedDevelopment(env) || env.SDC_ENV === 'production') {
+  if (env.SDC_ENV === 'production') {
     return 'WhatsApp is inbound-only on this deployment pending verification of no-charge outbound sending.';
   }
   if (!ON.has(String(env.SDC_MESSAGING_ENABLED ?? '').trim().toLowerCase())) {
     return 'Outbound messaging is disabled on this deployment.';
   }
+  const hostedMode = hostedAcceptanceMode(env);
+  if (isHostedDevelopment(env) && (!hostedMode || !testSender(env) ||
+      (hostedMode === 'meta_test_text' && env.KAREOPS_TEST_NO_FUNDING_VERIFIED !== 'true'))) {
+    return 'Hosted sending requires the explicit Meta test sender and acceptance configuration.';
+  }
+  if (hostedMode === 'live_business' && !hasSeparateLiveSender(env)) {
+    return 'Controlled live acceptance requires a development WABA and sender distinct from the configured production IDs.';
+  }
   return null;
+}
+
+type Environment = Record<string, string | undefined>;
+export type HostedSendSource = 'inbox' | 'dental';
+export type HostedAcceptanceMode = 'simulation' | 'meta_test_text' | 'live_business';
+export type HostedTestSender = { accountId: string; wabaId: string; phoneNumberId: string };
+export type HostedManualSender = HostedTestSender & { source: HostedSendSource; mode: HostedAcceptanceMode; requestKey?: string };
+export const ACCEPTANCE_SCENARIOS = {
+  automation: 'KAREOPS_SIMULATE_AUTOMATION',
+  internal_flow: 'KAREOPS_SIMULATE_INTERNAL_FLOWS',
+  scheduled: 'KAREOPS_SIMULATE_SCHEDULED',
+  status: 'KAREOPS_SIMULATE_STATUS',
+  broadcast: 'KAREOPS_SIMULATE_BROADCAST',
+} as const;
+const HOSTED_MEDIA_TYPES = new Set(['image', 'video', 'document', 'audio']);
+const META_ID = /^[1-9][0-9]{0,39}$/;
+
+function hasSeparateLiveSender(env: Environment): boolean {
+  const { KAREOPS_PRODUCTION_WABA_ID: productionWaba, KAREOPS_PRODUCTION_PHONE_NUMBER_ID: productionPhone } = env;
+  return Boolean(productionWaba && META_ID.test(productionWaba) && productionWaba !== env.KAREOPS_TEST_WABA_ID &&
+    productionPhone && META_ID.test(productionPhone) && productionPhone !== env.KAREOPS_TEST_PHONE_NUMBER_ID);
+}
+
+export function hostedAcceptanceMode(env: Environment = process.env): HostedAcceptanceMode | null {
+  const mode = env.SDC_WHATSAPP_ACCEPTANCE;
+  return isHostedDevelopment(env) && (mode === 'simulation' || mode === 'meta_test_text' || mode === 'live_business') ? mode : null;
+}
+
+function testSender(env: Environment): HostedTestSender | null {
+  const { KAREOPS_TEST_ACCOUNT_ID: accountId, KAREOPS_TEST_WABA_ID: wabaId, KAREOPS_TEST_PHONE_NUMBER_ID: phoneNumberId } = env;
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  if (!accountId || !uuid.test(accountId) || !wabaId || !META_ID.test(wabaId) ||
+      !phoneNumberId || !META_ID.test(phoneNumberId)) return null;
+  return { accountId, wabaId, phoneNumberId };
+}
+
+export function outboundAvailability(accountId: string, env: Environment = process.env) {
+  const mode = manualTestingMode(env);
+  const sandbox = isHostedDevelopment(env);
+  const acceptanceMode = hostedAcceptanceMode(env);
+  const sender = sandbox ? testSender(env) : null;
+  const reason = outboundRestriction(env)
+    ?? (sandbox && sender?.accountId !== accountId ? 'This account is outside the hosted WhatsApp acceptance scope.' : null)
+    ?? (mode.enabled && mode.recipients.size === 0 ? 'No approved WhatsApp test recipients are configured.' : null);
+  return { deployment: env.SDC_ENV ?? null, enabled: !reason, reason, testSenderOnly: acceptanceMode === 'meta_test_text', acceptanceMode,
+    simulatedWindowOpen: acceptanceMode === 'simulation' && env.KAREOPS_SIMULATION_WINDOW === 'open',
+    templateSimulation: !reason && acceptanceMode === 'simulation' && env.KAREOPS_SIMULATE_TEMPLATES === 'true',
+    reactionSimulation: !reason && acceptanceMode === 'simulation' && env.KAREOPS_SIMULATE_REACTIONS === 'true',
+    aiDraftSimulation: !reason && acceptanceMode === 'simulation' && env.KAREOPS_SIMULATE_AI_DRAFTS === 'true',
+    scenarios: !reason && acceptanceMode === 'simulation'
+      ? Object.entries(ACCEPTANCE_SCENARIOS).filter(([, flag]) => env[flag] === 'true').map(([name]) => name)
+      : [],
+    mediaEnabled: !reason && sandbox && env.KAREOPS_TEST_MEDIA_ENABLED === 'true' };
+}
+
+/** Read-only readiness hint. Meta verification is repeated at the actual submission. */
+export async function accountOutboundAvailability(db: SupabaseClient, accountId: string) {
+  const availability = outboundAvailability(accountId);
+  if (!availability.enabled || !availability.acceptanceMode || availability.acceptanceMode === 'simulation') return availability;
+  const sender = testSender(process.env);
+  const { data, error } = await db.from('whatsapp_config').select('waba_id,phone_number_id').eq('account_id', accountId).maybeSingle();
+  if (!error && sender && data?.waba_id === sender.wabaId && data?.phone_number_id === sender.phoneNumberId) {
+    if (availability.acceptanceMode !== 'live_business') return availability;
+    const { readLiveSenderBudget } = await import('./sender-budget');
+    const budget = await readLiveSenderBudget(sender.phoneNumberId, accountId);
+    if (budget && budget.waba_id === sender.wabaId && budget.enabled === true && Date.parse(budget.expires_at) > Date.now() &&
+        Array.isArray(budget.features) && budget.features.includes('manual_text') &&
+        budget.daily_used + budget.service_ceiling <= budget.daily_limit &&
+        budget.monthly_used + budget.service_ceiling <= budget.monthly_limit) {
+      return { ...availability, mediaEnabled: availability.mediaEnabled && budget.features.includes('manual_media'), budget };
+    }
+    return { ...availability, enabled: false, mediaEnabled: false, reason: 'The live sender approval or daily/monthly budget is unavailable.', budget };
+  }
+  return { ...availability, enabled: false, mediaEnabled: false, reason: 'The approved Meta test sender is not configured for this account.' };
+}
+
+/** Only the authenticated inbox and scoped Dental API may request a hosted test send. */
+export function hostedSendContext(accountId: string, messageType: string, source?: HostedSendSource, env: Environment = process.env): HostedManualSender | null {
+  if (!isHostedDevelopment(env)) return null;
+  const availability = outboundAvailability(accountId, env);
+  const sender = testSender(env);
+  if (!availability.enabled || !sender || (source !== 'inbox' && source !== 'dental')) {
+    throw new KareOpsPolicyError('testing_message_not_allowed', availability.reason ?? 'Hosted acceptance allows only manual requests from the inbox or Dental.');
+  }
+  const supported = messageType === 'text' || (source === 'inbox' && (
+    (availability.mediaEnabled && HOSTED_MEDIA_TYPES.has(messageType)) ||
+    (availability.templateSimulation && messageType === 'template') ||
+    (availability.reactionSimulation && messageType === 'reaction')
+  ));
+  if (!supported) {
+    throw new KareOpsPolicyError('testing_message_not_allowed', 'This message type is disabled for hosted acceptance. Only the approved test text or inbox media stage can send.');
+  }
+  if (!availability.acceptanceMode) throw new KareOpsPolicyError('testing_message_not_allowed', 'Hosted WhatsApp acceptance is off.');
+  return { ...sender, source, mode: availability.acceptanceMode };
+}
+
+export function assertSimulatedTemplate(
+  template: { name?: string; language?: string | null; category?: string; status?: string; header_type?: string | null } | null,
+  env: Environment = process.env,
+): void {
+  const category = template?.category?.toLowerCase() ?? '';
+  const approved = String(env.KAREOPS_SIMULATION_TEMPLATES ?? '').split(',').map(entry => entry.trim());
+  if (!template?.name || !template.language || template.status?.toUpperCase() !== 'APPROVED' ||
+      (category !== 'utility' && category !== 'marketing') ||
+      (template.header_type && template.header_type !== 'text') ||
+      !approved.includes(`${category}:${template.name}:${template.language}`)) {
+    throw new KareOpsPolicyError('testing_template_not_allowed', 'This synced template, language and category is outside the simulation allowlist.');
+  }
+}
+
+/** A stale UI or Dental deployment may never silently move a test into live delivery. */
+export function assertHostedRequestMode(context: HostedManualSender | null, requested: unknown): void {
+  if (!context || requested === context.mode || (context.mode === 'meta_test_text' && requested == null)) return;
+  throw new KareOpsPolicyError('testing_message_not_allowed', 'The acceptance mode changed. Refresh and prepare this message again.');
+}
+
+export function acceptanceSimulationEnabled(accountId: string, flag: string, env: Environment = process.env): boolean {
+  const outbound = outboundAvailability(accountId, env);
+  return outbound.enabled && outbound.acceptanceMode === 'simulation' && env[flag] === 'true';
 }
 
 /** Digits of an E.164-ish number, or null when it cannot be one. */
@@ -55,7 +183,6 @@ export function testPhoneDigits(value: string): string | null {
 export function manualTestingMode(env: Record<string, string | undefined> = process.env): ManualTestingMode {
   const enabled = Boolean(env.SDC_ENV) || ON.has(String(env.KAREOPS_MANUAL_TESTING ?? '').trim().toLowerCase());
   const recipients = new Set<string>();
-  // Hosted acceptance is inbound-only until service-message pricing is accounted for.
   if (enabled && !outboundRestriction(env) && (!env.SDC_ENV || env.SDC_ENV === 'development' || env.SDC_ENV === 'local')) {
     for (const entry of String(env.KAREOPS_TEST_RECIPIENTS ?? '').split(',')) {
       const digits = testPhoneDigits(entry);
@@ -92,6 +219,9 @@ export function assertManualTestingSend(
 
   if (!SEND_TYPES.has(String(body.type ?? ''))) {
     throw refuse('testing_message_not_allowed', 'Manual testing mode allows only text messages, utility templates and reactions.');
+  }
+  if (isHostedDevelopment(env) && body.type !== 'text') {
+    throw refuse('testing_message_not_allowed', 'Hosted acceptance allows only manual text.');
   }
   // A business-scoped user id cannot be matched against the allowlist.
   const digits = typeof body.to === 'string' && body.recipient === undefined ? testPhoneDigits(body.to) : null;

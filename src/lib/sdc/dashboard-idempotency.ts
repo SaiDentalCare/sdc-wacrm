@@ -62,6 +62,7 @@ export function dashboardReplayResponse(replay: Replay): NextResponse {
 export function hashDashboardSend(conversationId: string, body: Record<string, unknown>): string {
   const pick = (k: string) => body[k] ?? null;
   return hashMaterial({
+    ...(body.acceptance_mode ? { acceptance_mode: body.acceptance_mode } : {}),
     conversation_id: conversationId,
     message_type: pick('message_type'),
     content_text: pick('content_text'),

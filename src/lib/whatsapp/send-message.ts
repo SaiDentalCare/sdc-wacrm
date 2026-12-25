@@ -51,7 +51,7 @@ import {
 } from '@/lib/whatsapp/template-body';
 // KareOps Connect (SDC W3/W5/W7): clinic policy, consent and log redaction.
 import { assertMessageAllowed, KareOpsPolicyError } from '@/lib/sdc/policy';
-import { assertTestRecipient } from '@/lib/sdc/testing-mode';
+import { assertSimulatedTemplate, assertTestRecipient, hostedSendContext, type HostedSendSource, type HostedManualSender } from '@/lib/sdc/testing-mode';
 import { assertContactCanReceive } from '@/lib/sdc/consent';
 import { assertFreeServiceWindow } from '@/lib/sdc/free-only';
 import { redactPhone, redactPortalTokens } from '@/lib/sdc/redact';
@@ -106,6 +106,7 @@ export interface SendMessageParams {
   senderId?: string | null;
   /** KareOps Connect (SDC W1): the API Idempotency-Key, stored on the message for reconciliation. */
   clientReference?: string | null;
+  hostedSource?: HostedSendSource;
 }
 
 export interface SendMessageResult {
@@ -239,6 +240,18 @@ export async function sendMessageToConversation(
     interactivePayload,
   });
 
+  let hostedSender: HostedManualSender | null;
+  try {
+    hostedSender = hostedSendContext(accountId, messageType, params.hostedSource);
+    if (hostedSender && !clientReference) {
+      throw new SendMessageError('bad_request', 'An Idempotency-Key is required for hosted WhatsApp acceptance.', 400);
+    }
+    if (hostedSender && clientReference) hostedSender = { ...hostedSender, requestKey: clientReference };
+  } catch (err) {
+    if (err instanceof KareOpsPolicyError) throw new SendMessageError(err.code, err.message, err.status);
+    throw err;
+  }
+
   const isMediaKind = (MEDIA_KINDS as readonly string[]).includes(messageType);
 
   // Conversation + contact, account-scoped.
@@ -276,11 +289,10 @@ export async function sendMessageToConversation(
   const sanitizedPhone = hasValidPhone ? sendTarget : '';
 
   // WhatsApp config, account-scoped.
-  const { data: config, error: configError } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .single();
+  const simulated = hostedSender?.mode === 'simulation';
+  const { data: config, error: configError } = hostedSender?.mode === 'simulation'
+    ? { data: { waba_id: hostedSender.wabaId, phone_number_id: hostedSender.phoneNumberId, access_token: '' }, error: null }
+    : await db.from('whatsapp_config').select('*').eq('account_id', accountId).single();
 
   if (configError || !config) {
     throw new SendMessageError(
@@ -289,11 +301,14 @@ export async function sendMessageToConversation(
       400
     );
   }
+  if (hostedSender && (config.waba_id !== hostedSender.wabaId || config.phone_number_id !== hostedSender.phoneNumberId)) {
+    throw new SendMessageError('testing_message_not_allowed', 'The connected sender does not match the approved Meta test sender.', 403);
+  }
 
-  const accessToken = decrypt(config.access_token);
+  const accessToken = simulated ? '' : decrypt(config.access_token);
 
   // Self-heal legacy CBC ciphertexts. Fire-and-forget; idempotent.
-  if (isLegacyFormat(config.access_token)) {
+  if (!simulated && isLegacyFormat(config.access_token)) {
     void supabaseAdmin()
       .from('whatsapp_config')
       .update({ access_token: encrypt(accessToken) })
@@ -331,6 +346,8 @@ export async function sendMessageToConversation(
       console.warn(
         '[send-message] reply target has no Meta message_id; sending without context'
       );
+    } else if (!simulated && parent.message_id.startsWith('simulated:')) {
+      throw new SendMessageError('bad_request', 'A live message cannot reply to a simulated message.', 400);
     } else {
       contextMessageId = parent.message_id;
     }
@@ -364,12 +381,21 @@ export async function sendMessageToConversation(
   // contact opted out (STOP) or the clinic policy forbids this message
   // kind (media, media-header or marketing templates).
   try {
-    await assertContactCanReceive(accountId, contact.id);
-    await assertMessageAllowed(accountId, { messageType, template: templateRow });
+    if (hostedSender) await assertContactCanReceive(accountId, contact.id, { requireOptIn: true });
+    else await assertContactCanReceive(accountId, contact.id);
+    if (simulated && messageType === 'template') {
+      assertSimulatedTemplate(templateRow);
+      if (templateLanguage !== templateRow?.language) {
+        throw new KareOpsPolicyError('testing_template_not_allowed', 'Select the exact approved template language for simulation.');
+      }
+    }
+    if (!hostedSender) await assertMessageAllowed(accountId, { messageType, template: templateRow });
     // Manual testing mode: only allowlisted numbers (a BSUID never matches).
     assertTestRecipient(hasValidPhone ? sanitizedPhone : '');
     // SDC Phase 6A free-only: text only inside the verified 23-hour window.
-    if (messageType === 'text') await assertFreeServiceWindow(db, conversationId);
+    if (messageType === 'text' || (hostedSender && messageType !== 'template')) {
+      await assertFreeServiceWindow(db, conversationId, { simulate: simulated });
+    }
   } catch (err) {
     if (err instanceof KareOpsPolicyError) {
       throw new SendMessageError(err.code, err.message, err.status);
@@ -390,6 +416,7 @@ export async function sendMessageToConversation(
         messageParams: templateMessageParams ?? undefined,
         params: templateParams || [],
         contextMessageId,
+        ...(hostedSender ? { hostedSender } : {}),
       });
       return result.messageId;
     }
@@ -404,6 +431,7 @@ export async function sendMessageToConversation(
         caption: contentText || undefined,
         filename: filename || undefined,
         contextMessageId,
+        ...(hostedSender ? { hostedSender } : {}),
       });
       return result.messageId;
     }
@@ -441,6 +469,7 @@ export async function sendMessageToConversation(
       to: phone,
       text: contentText!,
       contextMessageId,
+      ...(hostedSender ? { hostedSender } : {}),
     });
     return result.messageId;
   };
@@ -453,7 +482,7 @@ export async function sendMessageToConversation(
   try {
     // Variants only make sense for a phone number — a BSUID is opaque
     // and has exactly one correct form, so it gets a single attempt.
-    const variants = hasValidPhone ? phoneVariants(sanitizedPhone) : [sendTarget];
+    const variants = hasValidPhone && !hostedSender ? phoneVariants(sanitizedPhone) : [sendTarget];
     let lastError: unknown = null;
 
     for (const variant of variants) {
@@ -547,12 +576,13 @@ export async function sendMessageToConversation(
     console.error('[send-message] error inserting sent message:', msgError.code ?? msgError.message);
     throw new SendMessageError(
       'db_error',
-      `Message sent to Meta but failed to save to DB: ${msgError.message}`,
+      simulated ? 'Could not save the simulated message.' : `Message sent to Meta but failed to save to DB: ${msgError.message}`,
       500,
       { whatsappMessageId: waMessageId }
     );
   }
 
+  if (simulated) return { messageId: messageRecord.id, whatsappMessageId: waMessageId };
   await applyPendingMessageStatuses(supabaseAdmin(), accountId, waMessageId);
 
   const lastMessageText =

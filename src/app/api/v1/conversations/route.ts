@@ -11,7 +11,8 @@
 import { requireApiKey } from '@/lib/auth/api-context';
 import { ok, okList, fail, toApiErrorResponse } from '@/lib/api/v1/respond';
 import { hasScope } from '@/lib/api-keys/scopes';
-import { readLatestInboundAt } from '@/lib/sdc/free-only';
+import { readLatestInboundAt, simulationInboundAt } from '@/lib/sdc/free-only';
+import { outboundAvailability } from '@/lib/sdc/testing-mode';
 import {
   parseListParams,
   keysetFilter,
@@ -45,7 +46,10 @@ export async function GET(request: Request) {
       if (error) return fail('service_window_unverified', 'Failed to verify the service window', 503);
       const conversationId = data?.[0]?.id ?? null;
       try {
-        const lastInboundAt = conversationId ? await readLatestInboundAt(ctx.supabase, conversationId) : null;
+        const policy = outboundAvailability(ctx.accountId);
+        const simulated = policy.enabled && policy.acceptanceMode === 'simulation';
+        const lastInboundAt = !conversationId ? null
+          : simulated ? simulationInboundAt() : await readLatestInboundAt(ctx.supabase, conversationId);
         return ok({ contact_id: contactId.toLowerCase(), conversation_id: conversationId, last_inbound_at: lastInboundAt });
       } catch {
         return fail('service_window_unverified', 'Failed to verify the service window', 503);

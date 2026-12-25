@@ -8,6 +8,21 @@
 import { useCallback, useEffect, useState } from "react";
 
 export interface KareOpsPolicyView {
+  outbound_messaging?: {
+    deployment: string | null;
+    enabled: boolean;
+    reason: string | null;
+    serviceWindowOnly: boolean;
+    testSenderOnly: boolean;
+    mediaEnabled: boolean;
+    acceptanceMode?: 'simulation' | 'meta_test_text' | 'live_business' | null;
+    simulatedWindowOpen?: boolean;
+    templateSimulation?: boolean;
+    reactionSimulation?: boolean;
+    aiDraftSimulation?: boolean;
+    scenarios?: string[];
+    budget?: { daily_used: number; daily_limit: number; monthly_used: number; monthly_limit: number; unresolved: number } | null;
+  };
   effective: { marketing_enabled: boolean; outbound_media_enabled: boolean; external_ai_enabled: boolean };
   overrides: { marketing_enabled: boolean | null; outbound_media_enabled: boolean | null; external_ai_enabled: boolean | null };
   defaults: { marketing_enabled: boolean; outbound_media_enabled: boolean; external_ai_enabled: boolean };

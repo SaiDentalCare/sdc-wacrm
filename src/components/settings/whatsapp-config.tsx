@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import {
   Eye,
@@ -43,6 +43,64 @@ import {
 import type { WhatsAppConfig as WhatsAppConfigType } from '@/types';
 
 const MASKED_TOKEN = '••••••••••••••••';
+
+function AcceptanceChecks({ stages }: { stages: string[] }) {
+  const [selected, setSelected] = useState(stages[0]);
+  const [result, setResult] = useState('');
+  const [running, setRunning] = useState(false);
+  const stage = stages.includes(selected) ? selected : stages[0];
+
+  async function run(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    setRunning(true);
+    setResult('');
+    try {
+      const res = await fetch('/api/kareops/acceptance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stage, id: fields.get('id'), trigger: fields.get('trigger'), text: fields.get('text'), status: fields.get('status') }),
+      });
+      const response = await res.json();
+      setResult(res.ok ? JSON.stringify(response, null, 2) : response.error ?? 'The acceptance check was refused.');
+    } catch {
+      setResult('The acceptance check could not be read.');
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  return (
+    <Card className="mb-6">
+      <CardHeader>
+        <CardTitle>Acceptance checks</CardTitle>
+        <CardDescription>Use synthetic records. Checks never deliver externally.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={run} className="space-y-3">
+          <Label htmlFor="acceptance-stage">Check</Label>
+          <select id="acceptance-stage" className="block rounded-md border bg-background p-2" value={stage} onChange={(event) => { setSelected(event.target.value); setResult(''); }}>
+            {stages.map((name) => <option value={name} key={name}>{name.replaceAll('_', ' ')}</option>)}
+          </select>
+          <Label htmlFor="acceptance-id">{stage === 'broadcast' ? 'Approved template ID' : 'Record ID'}</Label>
+          <Input id="acceptance-id" name="id" required maxLength={36} />
+          {(stage === 'automation' || stage === 'internal_flow') && <Input name="trigger" aria-label="Trigger type" placeholder="Trigger type" maxLength={50} />}
+          {(stage === 'automation' || stage === 'internal_flow' || stage === 'broadcast') && (
+            <Input name="text" aria-label={stage === 'broadcast' ? 'Synthetic contact IDs' : 'Synthetic input'}
+              placeholder={stage === 'broadcast' ? 'Up to five comma-separated synthetic contact IDs' : 'Synthetic input'} maxLength={256} />
+          )}
+          {stage === 'status' && (
+            <select name="status" aria-label="Simulated message status" className="block rounded-md border bg-background p-2">
+              <option value="delivered">Delivered</option><option value="read">Read</option><option value="failed">Failed</option>
+            </select>
+          )}
+          <Button type="submit" disabled={running}>{stage === 'status' ? 'Apply simulated status' : 'Preview'}</Button>
+          {result && <pre role="status" className="whitespace-pre-wrap text-sm">{result}</pre>}
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
 
 type ConnectionStatus = 'connected' | 'disconnected' | 'unknown';
 type ResetReason = 'token_corrupted' | 'meta_api_error' | null;
@@ -145,7 +203,11 @@ export function WhatsAppConfig() {
   };
   // KareOps Connect: in manual testing mode saving never registers or
   // subscribes, so the upstream "save again" hints would be dead ends.
-  const manualTesting = useKareOpsPolicy().view?.manual_testing?.enabled === true;
+  const { view: messagePolicy, refresh: refreshMessagePolicy } = useKareOpsPolicy();
+  const manualTesting = messagePolicy?.manual_testing?.enabled === true;
+  const outbound = messagePolicy?.outbound_messaging;
+  const budget = outbound?.budget;
+  const inr = (micros: number) => (micros / 1_000_000).toLocaleString('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 6 });
   const [registrationProbe, setRegistrationProbe] =
     useState<RegistrationProbe | null>(null);
 
@@ -568,6 +630,19 @@ export function WhatsAppConfig() {
         title={t("title")}
         description={t("description")}
       />
+      {outbound?.deployment && (
+        <Alert className="mb-6">
+          <AlertTitle>WhatsApp acceptance · {outbound.acceptanceMode?.replaceAll('_', ' ') ?? 'inbound only'}</AlertTitle>
+          <AlertDescription>
+            <p>{outbound.reason ?? (outbound.acceptanceMode === 'simulation' ? 'Messages are simulated without external delivery.' : 'Only approved test recipients can receive messages.')}</p>
+            {budget && (
+              <p className="mt-1">Daily held or charged {inr(budget.daily_used)} of {inr(budget.daily_limit)} · Monthly {inr(budget.monthly_used)} of {inr(budget.monthly_limit)} · Unresolved attempts {budget.unresolved}</p>
+            )}
+            <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => void refreshMessagePolicy()}>Refresh availability</Button>
+          </AlertDescription>
+        </Alert>
+      )}
+      {messagePolicy?.can_manage && outbound?.scenarios?.length ? <AcceptanceChecks stages={outbound.scenarios} /> : null}
       <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
       {/* Main config form */}
       <div className="space-y-6">

@@ -31,7 +31,7 @@ it('enforces test recipients and keeps automation and paid messaging off', () =>
   };
   expect(() => assertManualTestingSend({ type: 'text', to: '919000000001' }, env)).not.toThrow();
   expect(() => assertManualTestingSend({ type: 'text', to: '919000000001' }, { ...env, SDC_MESSAGING_ENABLED: undefined })).toThrow(/disabled/);
-  expect(() => assertManualTestingSend({ type: 'text', to: '919000000001' }, { ...env, NODE_ENV: 'production' })).toThrow(/inbound-only/);
+  expect(() => assertManualTestingSend({ type: 'text', to: '919000000001' }, { ...env, NODE_ENV: 'production' })).toThrow(/explicit Meta test sender/);
   expect(() => assertManualTestingSend({ type: 'text', to: '919000000001' }, { ...env, SDC_ENV: 'production', NODE_ENV: 'production' })).toThrow(/inbound-only/);
   expect(() => assertManualTestingSend({ type: 'text', to: '919000000002' }, env)).toThrow();
   expect(() => assertManualTestingSend({ status: 'read' }, env)).toThrow();

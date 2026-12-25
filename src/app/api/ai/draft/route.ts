@@ -13,6 +13,8 @@ import { logAiUsage } from '@/lib/ai/usage'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
 import { AiError } from '@/lib/ai/types'
 import { getT } from '@/lib/i18n/translate'
+import { acceptanceSimulationEnabled, assertTestRecipient } from '@/lib/sdc/testing-mode'
+import { assertContactCanReceive } from '@/lib/sdc/consent'
 
 const t = getT('Api')
 
@@ -29,7 +31,8 @@ export async function POST(request: Request) {
   try {
     const { supabase, accountId, userId } = await requireRole('agent')
     // KareOps Connect (SDC W3): external AI follows clinic policy.
-    await assertFeatureEnabled(accountId, 'externalAiEnabled')
+    const simulate = acceptanceSimulationEnabled(accountId, 'KAREOPS_SIMULATE_AI_DRAFTS')
+    if (!simulate) await assertFeatureEnabled(accountId, 'externalAiEnabled')
 
     const userLimit = checkRateLimit(`ai-draft:${userId}`, RATE_LIMITS.aiDraft)
     if (!userLimit.success) return rateLimitResponse(userLimit)
@@ -54,8 +57,9 @@ export async function POST(request: Request) {
     // row means "not yours / not found" either way.
     const { data: conversation, error: convErr } = await supabase
       .from('conversations')
-      .select('id')
+      .select('id, contact:contacts(id,phone)')
       .eq('id', conversationId)
+      .eq('account_id', accountId)
       .maybeSingle()
     if (convErr) {
       console.error('[ai/draft] conversation lookup error:', convErr)
@@ -63,6 +67,17 @@ export async function POST(request: Request) {
     }
     if (!conversation) {
       return NextResponse.json({ error: t('common.conversationNotFound') }, { status: 404 })
+    }
+
+    if (simulate) {
+      const contact = Array.isArray(conversation.contact) ? conversation.contact[0] : conversation.contact
+      if (!contact) return NextResponse.json({ error: t('common.conversationNotFound') }, { status: 404 })
+      assertTestRecipient(contact.phone ?? '')
+      await assertContactCanReceive(accountId, contact.id, { requireOptIn: true })
+      return NextResponse.json({
+        draft: '[Simulated draft] Thank you for contacting the clinic. Please sign in to the patient portal for your appointment details.',
+        simulated: true,
+      })
     }
 
     const config = await loadAiConfig(supabase, accountId).catch((err) => {

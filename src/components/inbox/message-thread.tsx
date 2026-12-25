@@ -28,7 +28,7 @@ import {
   PanelRightOpen,
   PanelRightClose,
 } from "lucide-react";
-import { format, isToday, isYesterday, differenceInHours } from "date-fns";
+import { format, isToday, isYesterday } from "date-fns";
 import { useLocale, useTranslations } from "next-intl";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -77,9 +77,11 @@ import {
 // KareOps Connect (SDC W1): idempotent dashboard sends + double-send guard.
 import {
   claimDashboardSend,
+  isRejectedDashboardSend,
   postDashboardSend,
   SendUnconfirmedError,
 } from "@/lib/sdc/dashboard-send";
+import { useKareOpsPolicy } from "@/hooks/use-kareops-policy";
 
 const MESSAGE_PAGE_SIZE = 200;
 
@@ -97,6 +99,7 @@ interface MessageThreadProps {
   onOlderMessagesLoaded?: (messages: Message[]) => void;
   onNewMessage: (message: Message) => void;
   onUpdateMessage: (id: string, updates: Partial<Message>) => void;
+  onDiscardMessage: (id: string) => void;
   onStatusChange: (conversationId: string, status: ConversationStatus) => void;
   onAssignChange: (
     conversationId: string,
@@ -186,6 +189,7 @@ export function MessageThread({
   onOlderMessagesLoaded,
   onNewMessage,
   onUpdateMessage,
+  onDiscardMessage,
   onStatusChange,
   onAssignChange,
   onBack,
@@ -200,6 +204,22 @@ export function MessageThread({
   const tQuote = useTranslations("Inbox.replyQuote");
 
   const { user } = useAuth();
+  const { view, refresh: refreshOutbound } = useKareOpsPolicy();
+  const outbound = view?.outbound_messaging;
+  const [sendRefusal, setSendRefusal] = useState<{ threadId: string; reason: string } | null>(null);
+  const refusal = sendRefusal?.threadId === conversation?.id ? sendRefusal?.reason : null;
+  const outboundReason = !outbound ? "Outbound WhatsApp availability has not been verified." : outbound.reason || refusal || null;
+  const serviceWindowOnly = outbound?.serviceWindowOnly ?? true;
+  const allowedText = outbound?.enabled === true && !outboundReason;
+  const allowedOther = allowedText && !serviceWindowOnly;
+  const allowedTemplates = allowedOther || (allowedText && outbound?.templateSimulation === true);
+  const hostedMediaEnabled = allowedText && outbound?.mediaEnabled === true;
+  const acceptanceMode = outbound?.acceptanceMode;
+  const simulatedWindow = acceptanceMode === 'simulation' && outbound?.simulatedWindowOpen === true;
+  const recheckOutbound = () => {
+    setSendRefusal(null);
+    void refreshOutbound();
+  };
   const { getPresence, getRow, now } = usePresence();
   const [loading, setLoading] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -298,9 +318,10 @@ export function MessageThread({
     };
   }, [profilesVersion]);
 
-  // 24-hour session timer
+  // Keep the dashboard timer within the same safety margin as the text-only server policy.
   const sessionInfo = useMemo(() => {
-    if (!messages.length) return { expired: false, remaining: "" };
+    if (acceptanceMode === 'simulation') return { expired: !simulatedWindow, remaining: simulatedWindow ? 'Simulated open' : 'Simulated closed' };
+    if (!messages.length && !serviceWindowOnly) return { expired: false, remaining: "" };
 
     // Find last customer message
     const lastCustomerMsg = [...messages]
@@ -309,21 +330,22 @@ export function MessageThread({
 
     if (!lastCustomerMsg) return { expired: true, remaining: tTimer("noCustomerMessages") };
 
-    const hoursSince = differenceInHours(new Date(), new Date(lastCustomerMsg.created_at));
-    const expired = hoursSince >= 24;
+    const hoursSince = (Date.now() - Date.parse(lastCustomerMsg.created_at)) / 3_600_000;
+    const windowHours = serviceWindowOnly ? 23 : 24;
+    const expired = !Number.isFinite(hoursSince) || hoursSince < -5 / 60 || hoursSince >= windowHours;
 
     if (expired) {
       return { expired: true, remaining: tTimer("expired") };
     }
 
-    const hoursLeft = 24 - hoursSince;
+    const hoursLeft = windowHours - Math.max(0, hoursSince);
     const remaining =
       hoursLeft >= 1
         ? tTimer("xhRemaining", { hours: Math.floor(hoursLeft) })
         : tTimer("xmRemaining", { minutes: Math.floor(hoursLeft * 60) });
 
     return { expired, remaining };
-  }, [messages, tTimer]);
+  }, [messages, tTimer, serviceWindowOnly, now, acceptanceMode, simulatedWindow]);
 
   // Store latest callback in a ref so fetchMessages doesn't need to
   // depend on `onMessagesLoaded` — otherwise parent re-renders cause
@@ -581,16 +603,17 @@ export function MessageThread({
 
   const handleSend = useCallback(
     async (text: string, replyToId?: string) => {
-      if (!conversation) return;
+      if (!conversation || !allowedText || sessionInfo.expired) return false;
 
       const sendBody = {
         conversation_id: conversation.id,
+        acceptance_mode: acceptanceMode,
         message_type: "text",
         content_text: text,
         reply_to_message_id: replyToId,
       };
       const ticket = claimDashboardSend(sendBody);
-      if (!ticket) return;
+      if (!ticket) return false;
 
       const tempId = newTempMessageId();
 
@@ -606,7 +629,6 @@ export function MessageThread({
         reply_to_message_id: replyToId,
       };
       onNewMessage(optimisticMsg);
-      setReplyTo(null);
 
       try {
         const res = await postDashboardSend(sendBody);
@@ -617,30 +639,38 @@ export function MessageThread({
           const reason = payload?.error || `HTTP ${res.status}`;
           console.error("Failed to send message:", reason);
           toast.error(t("sendFailed", { reason }));
-          // Mark the optimistic bubble as failed so the user sees what happened
-          onUpdateMessage(tempId, { status: "failed" });
-          return;
+          if (isRejectedDashboardSend(res.status, payload?.code)) {
+            onDiscardMessage(tempId);
+            if (res.status === 403 || payload?.code === 'consent_unavailable' || payload?.code === 'service_window_unverified') {
+              setSendRefusal({ threadId: conversation.id, reason });
+            }
+          }
+          else onUpdateMessage(tempId, { status: "failed" });
+          return false;
         }
 
         // Success — the realtime INSERT event will replace the temp bubble
         // with the real DB row. If realtime hasn't arrived yet, at least
         // flip status to 'sent' so the UI stops showing "sending".
         onUpdateMessage(tempId, confirmedSendUpdate(payload));
+        setReplyTo(null);
+        return true;
       } catch (err) {
         console.error("Failed to send message:", err);
         const reason = err instanceof Error ? err.message : t("networkError");
         toast.error(t("sendFailed", { reason }));
         onUpdateMessage(tempId, { status: "failed" });
+        return false;
       } finally {
         ticket.release();
       }
     },
-    [conversation, onNewMessage, onUpdateMessage, t]
+    [conversation, allowedText, acceptanceMode, sessionInfo.expired, onNewMessage, onUpdateMessage, onDiscardMessage, t]
   );
 
   const handleSendMedia = useCallback(
     async (payload: SendMediaPayload) => {
-      if (!conversation) return;
+      if (!conversation || (!allowedOther && !hostedMediaEnabled) || sessionInfo.expired) return;
 
       // Documents show their filename in our own bubble (and to the
       // recipient as the Meta caption when no caption was typed); other
@@ -652,6 +682,7 @@ export function MessageThread({
 
       const sendBody = {
         conversation_id: conversation.id,
+        acceptance_mode: acceptanceMode,
         message_type: payload.kind,
         media_url: payload.mediaUrl,
         content_text: contentText,
@@ -685,10 +716,13 @@ export function MessageThread({
           const reason = data?.error || `HTTP ${res.status}`;
           console.error("Failed to send media:", reason);
           toast.error(t("sendFailed", { reason }));
-          onUpdateMessage(tempId, { status: "failed" });
-          // The upload never reached the recipient — GC the orphaned
-          // object rather than leaving it in the bucket forever.
-          void deleteAccountMedia(CHAT_MEDIA_BUCKET, payload.path).catch(() => {});
+          if (isRejectedDashboardSend(res.status, data?.code)) {
+            onDiscardMessage(tempId);
+            void deleteAccountMedia(CHAT_MEDIA_BUCKET, payload.path).catch(() => {});
+          } else {
+            // Meta can still need the hosted object when the outcome is unknown.
+            onUpdateMessage(tempId, { status: "failed" });
+          }
           return;
         }
 
@@ -707,12 +741,12 @@ export function MessageThread({
         ticket.release();
       }
     },
-    [conversation, onNewMessage, onUpdateMessage, t],
+    [conversation, allowedOther, hostedMediaEnabled, acceptanceMode, sessionInfo.expired, onNewMessage, onUpdateMessage, onDiscardMessage, t],
   );
 
   const handleSendInteractive = useCallback(
     async (payload: InteractiveMessagePayload, replyToId?: string) => {
-      if (!conversation) return;
+      if (!conversation || !allowedOther) return;
 
       const sendBody = {
         conversation_id: conversation.id,
@@ -748,7 +782,8 @@ export function MessageThread({
           const reason = data?.error || `HTTP ${res.status}`;
           console.error("Failed to send interactive message:", reason);
           toast.error(t("sendFailed", { reason }));
-          onUpdateMessage(tempId, { status: "failed" });
+          if (isRejectedDashboardSend(res.status, data?.code)) onDiscardMessage(tempId);
+          else onUpdateMessage(tempId, { status: "failed" });
           return;
         }
 
@@ -762,7 +797,7 @@ export function MessageThread({
         ticket.release();
       }
     },
-    [conversation, onNewMessage, onUpdateMessage, t],
+    [conversation, allowedOther, onNewMessage, onUpdateMessage, onDiscardMessage, t],
   );
 
   const handleStatusChange = useCallback(
@@ -781,8 +816,8 @@ export function MessageThread({
   );
 
   const handleOpenTemplates = useCallback(() => {
-    setTemplateModalOpen(true);
-  }, []);
+    if (allowedTemplates) setTemplateModalOpen(true);
+  }, [allowedTemplates]);
 
   const handleSendTemplate = useCallback(
     async (
@@ -793,12 +828,12 @@ export function MessageThread({
         buttonParams?: Record<number, string>;
       },
     ) => {
-      if (!conversation) return;
-
+      if (!conversation || !allowedTemplates) return;
       const renderedBody = renderTemplateBody(template.body_text, values.body);
       const sendBody = {
         conversation_id: conversation.id,
         message_type: "template",
+        acceptance_mode: acceptanceMode ?? undefined,
         template_name: template.name,
         template_language: template.language,
         // Structured params drive the new send-builder path
@@ -839,7 +874,8 @@ export function MessageThread({
           const reason = payload?.error || `HTTP ${res.status}`;
           console.error("Failed to send template:", reason);
           toast.error(t("sendTemplateFailed", { reason }));
-          onUpdateMessage(tempId, { status: "failed" });
+          if (isRejectedDashboardSend(res.status, payload?.code)) onDiscardMessage(tempId);
+          else onUpdateMessage(tempId, { status: "failed" });
           return;
         }
 
@@ -853,7 +889,7 @@ export function MessageThread({
         ticket.release();
       }
     },
-    [conversation, onNewMessage, onUpdateMessage, t],
+    [conversation, allowedTemplates, acceptanceMode, onNewMessage, onUpdateMessage, onDiscardMessage, t],
   );
 
   // Build a quick id → Message map so reply quotes can be rendered without
@@ -940,7 +976,7 @@ export function MessageThread({
         const res = await fetch("/api/whatsapp/react", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message_id: messageId, emoji }),
+          body: JSON.stringify({ message_id: messageId, emoji, acceptance_mode: acceptanceMode ?? undefined }),
         });
         if (!res.ok) {
           const payload = await res.json().catch(() => ({}));
@@ -952,7 +988,7 @@ export function MessageThread({
         setReactions(snapshot);
       }
     },
-    [conversation, user?.id, t],
+    [conversation, user?.id, acceptanceMode, t],
   );
 
   const handleAssignChange = useCallback(
@@ -1218,7 +1254,7 @@ export function MessageThread({
           <div className="flex flex-col items-center justify-center py-12">
             <p className="text-sm text-muted-foreground">{t("noMessagesYet")}</p>
             <p className="text-xs text-muted-foreground">
-              {t("sendTemplateHint")}
+              {serviceWindowOnly ? "Wait for an inbound WhatsApp message before replying." : t("sendTemplateHint")}
             </p>
           </div>
         ) : (
@@ -1259,6 +1295,7 @@ export function MessageThread({
                         }
                       : null;
                     const msgReactions = reactionsByMessageId.get(msg.id);
+                    const canReact = allowedOther || (allowedText && outbound?.reactionSimulation === true && msg.message_id?.startsWith("simulated:"));
                     // Toggle is computed at the call site — no extra hook.
                     const handlePillToggle = (emoji: string) => {
                       const current = businessReactionOn(msgReactions, msg.id);
@@ -1270,9 +1307,9 @@ export function MessageThread({
                         key={msg.id}
                         message={msg}
                         onReply={() => handleStartReply(msg)}
-                        onReact={(emoji) => {
+                        onReact={canReact ? (emoji) => {
                           if (emoji) void postReaction(msg.id, emoji);
-                        }}
+                        } : undefined}
                       >
                         <MessageBubble
                           message={msg}
@@ -1283,7 +1320,7 @@ export function MessageThread({
                           }
                           reply={reply}
                           reactions={msgReactions}
-                          onToggleReaction={handlePillToggle}
+                          onToggleReaction={canReact ? handlePillToggle : undefined}
                           onOpenMedia={handleMediaChange}
                         />
                       </MessageActions>
@@ -1316,6 +1353,12 @@ export function MessageThread({
       <MessageComposer
         conversationId={conversation.id}
         sessionExpired={sessionInfo.expired}
+        outboundReason={outboundReason}
+        onRecheckOutbound={recheckOutbound}
+        serviceWindowOnly={serviceWindowOnly}
+        hostedMediaEnabled={hostedMediaEnabled}
+        templatesEnabled={allowedTemplates}
+        acceptanceMode={acceptanceMode}
         onSend={handleSend}
         onSendMedia={handleSendMedia}
         onSendInteractive={handleSendInteractive}
@@ -1325,7 +1368,7 @@ export function MessageThread({
       />
 
       <TemplatePicker
-        open={templateModalOpen}
+        open={templateModalOpen && allowedTemplates}
         onOpenChange={setTemplateModalOpen}
         onSelect={handleSendTemplate}
       />

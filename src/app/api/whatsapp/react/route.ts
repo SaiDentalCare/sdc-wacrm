@@ -3,6 +3,10 @@ import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { sendReactionMessage } from '@/lib/whatsapp/meta-api';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity';
+import { assertContactCanReceive } from '@/lib/sdc/consent';
+import { KareOpsPolicyError } from '@/lib/sdc/policy';
+import { assertHostedRequestMode, assertTestRecipient, hostedSendContext } from '@/lib/sdc/testing-mode';
+import { assertFreeServiceWindow } from '@/lib/sdc/free-only';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -50,6 +54,8 @@ export async function POST(request: Request) {
         { status: 400 },
       );
     }
+    const hostedSender = hostedSendContext(accountId, 'reaction', 'inbox');
+    assertHostedRequestMode(hostedSender, body.acceptance_mode);
 
     // Resolve target message + its conversation; verify ownership.
     const { data: targetMessage, error: msgError } = await supabase
@@ -73,7 +79,7 @@ export async function POST(request: Request) {
 
     const { data: conversation, error: convError } = await supabase
       .from('conversations')
-      .select('id, account_id, contact:contacts(phone, wa_user_id)')
+      .select('id, account_id, contact:contacts(id, phone, wa_user_id)')
       .eq('id', targetMessage.conversation_id)
       .eq('account_id', accountId)
       .maybeSingle();
@@ -88,6 +94,45 @@ export async function POST(request: Request) {
     const contact = Array.isArray(conversation.contact)
       ? conversation.contact[0]
       : conversation.contact;
+    if (hostedSender) {
+      if (!targetMessage.message_id.startsWith('simulated:') || !contact?.id) {
+        throw new KareOpsPolicyError('testing_message_not_allowed', 'Reactions are available only on simulated messages.');
+      }
+      assertTestRecipient(contact.phone ?? '');
+      await assertContactCanReceive(accountId, contact.id, { requireOptIn: true });
+      await assertFreeServiceWindow(supabase, conversation.id, { simulate: true });
+    } else {
+      const failure = await sendProviderReaction(supabase, accountId, contact, targetMessage.message_id, emoji);
+      if (failure) return failure;
+    }
+
+    const mirrorError = emoji === ''
+      ? await removeBusinessReaction(supabase, targetMessage.id)
+      : await setBusinessReaction(supabase, {
+        messageId: targetMessage.id,
+        conversationId: targetMessage.conversation_id,
+      }, userId, emoji);
+    if (mirrorError) {
+      console.error('[whatsapp/react] Reaction mirror failed:', mirrorError.message);
+      return NextResponse.json({ error: t(emoji === '' ? 'react.dbDeleteFailed' : 'react.dbUpsertFailed') }, { status: 500 });
+    }
+    return NextResponse.json({ success: true, ...(hostedSender ? { simulated: true } : {}) });
+  } catch (error) {
+    if (error instanceof KareOpsPolicyError) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+    }
+    console.error('Error in WhatsApp react POST:', error);
+    return toErrorResponse(error);
+  }
+}
+
+async function sendProviderReaction(
+  supabase: Awaited<ReturnType<typeof requireRole>>['supabase'],
+  accountId: string,
+  contact: Parameters<typeof resolveContactSendTarget>[0],
+  messageId: string,
+  emoji: string,
+) {
     // Phone number, or the business-scoped user ID for a contact Meta
     // never gave us a number for (issue #519).
     const sendTarget = resolveContactSendTarget(contact);
@@ -119,7 +164,7 @@ export async function POST(request: Request) {
         phoneNumberId: config.phone_number_id,
         accessToken,
         to: sendTarget.target,
-        targetMessageId: targetMessage.message_id,
+        targetMessageId: messageId,
         emoji,
       });
     } catch (err) {
@@ -132,42 +177,5 @@ export async function POST(request: Request) {
       );
     }
 
-    // Mirror into DB. Empty emoji = removal.
-    if (emoji === '') {
-      const delError = await removeBusinessReaction(supabase, targetMessage.id);
-
-      if (delError) {
-        console.error('[whatsapp/react] DB delete failed:', delError.message);
-        return NextResponse.json(
-          { error: t('react.dbDeleteFailed') },
-          { status: 500 },
-        );
-      }
-    } else {
-      const upsertError = await setBusinessReaction(
-        supabase,
-        {
-          messageId: targetMessage.id,
-          conversationId: targetMessage.conversation_id,
-        },
-        userId,
-        emoji,
-      );
-
-      if (upsertError) {
-        console.error('[whatsapp/react] DB upsert failed:', upsertError.message);
-        return NextResponse.json(
-          { error: t('react.dbUpsertFailed') },
-          { status: 500 },
-        );
-      }
-    }
-
-    return NextResponse.json({ success: true });
-  } catch (error) {
-    // requireRole throws Unauthorized/Forbidden; toErrorResponse maps
-    // those to 401/403 and collapses anything else to a generic 500.
-    console.error('Error in WhatsApp react POST:', error);
-    return toErrorResponse(error);
-  }
+    return null;
 }

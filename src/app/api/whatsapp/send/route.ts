@@ -13,6 +13,8 @@ import {
 } from '@/lib/whatsapp/send-message'
 import { isUniqueViolation } from '@/lib/contacts/dedupe'
 import { getT } from '@/lib/i18n/translate'
+import { assertHostedRequestMode, hostedSendContext } from '@/lib/sdc/testing-mode'
+import { KareOpsPolicyError } from '@/lib/sdc/policy'
 import {
   reserveDashboardSend,
   runDashboardReservedSend,
@@ -67,6 +69,11 @@ export async function POST(request: Request) {
       interactive_payload,
       reply_to_message_id,
     } = body
+    const hosted = hostedSendContext(accountId, message_type, 'inbox')
+    assertHostedRequestMode(hosted, body.acceptance_mode)
+    if (hosted && (!conversationIdInput || !request.headers.get('Idempotency-Key'))) {
+      return NextResponse.json({ error: 'Hosted acceptance requires an existing conversation and Idempotency-Key.', code: 'bad_request' }, { status: 400 })
+    }
 
     if ((!conversationIdInput && !contact_id) || !message_type) {
       return NextResponse.json(
@@ -181,6 +188,7 @@ export async function POST(request: Request) {
         interactivePayload: interactive_payload,
         replyToMessageId: reply_to_message_id,
         senderId: userId,
+        ...(hosted ? { hostedSource: 'inbox' as const } : {}),
         clientReference:
           reserved.kind === 'claimed' ? reserved.clientReference : null,
       })
@@ -215,6 +223,9 @@ export async function POST(request: Request) {
       throw err
     }
   } catch (error) {
+    if (error instanceof KareOpsPolicyError) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status })
+    }
     // requireRole throws Unauthorized/Forbidden; toErrorResponse maps
     // those to 401/403 and collapses anything else to a generic 500.
     console.error('Error in WhatsApp send POST:', error)

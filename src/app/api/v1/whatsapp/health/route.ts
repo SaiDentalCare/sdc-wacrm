@@ -14,11 +14,16 @@
 import { requireApiKey } from '@/lib/auth/api-context';
 import { ok, toApiErrorResponse } from '@/lib/api/v1/respond';
 import { getMetaHealth } from '@/lib/sdc/meta-health';
+import { accountOutboundAvailability } from '@/lib/sdc/testing-mode';
 
 export async function GET(request: Request) {
   try {
     const ctx = await requireApiKey(request, 'messages:send');
     const refresh = new URL(request.url).searchParams.get('refresh') === '1';
+    if (new URL(request.url).searchParams.get('acceptance') === '1') {
+      const outbound = await accountOutboundAvailability(ctx.supabase, ctx.accountId);
+      return ok({ hosted_test_send: outbound.enabled && Boolean(outbound.acceptanceMode), acceptance_mode: outbound.acceptanceMode });
+    }
     return ok(await getMetaHealth(ctx.supabase, ctx.accountId, { refresh }));
   } catch (err) {
     return toApiErrorResponse(err);

@@ -143,3 +143,8 @@ export class SendUnconfirmedError extends Error {
     this.name = 'SendUnconfirmedError';
   }
 }
+/** These responses confirm that this attempt was refused before submission. */
+export function isRejectedDashboardSend(status: number, code?: string) {
+  return [400, 401, 403, 404, 422, 429].includes(status) ||
+    code === 'consent_unavailable' || code === 'service_window_unverified';
+}

@@ -430,6 +430,9 @@ export function MessageBubble({
               glance. */}
           {/* KareOps Connect: sent from the WhatsApp Business app. */}
           {message.sdc_origin === "business_app" && <BusinessAppBadge />}
+          {message.message_id?.startsWith("simulated:") && (
+            <span className="text-[10px]">Simulated · no external delivery</span>
+          )}
           {message.ai_generated && (
             <span
               className="inline-flex items-center gap-0.5 rounded-full bg-primary-foreground/20 px-1.5 py-px text-[9px] font-semibold uppercase leading-none tracking-wide text-primary-foreground"
@@ -462,7 +465,7 @@ export function MessageBubble({
           {t("notDelivered")}: {failure}
         </p>
       )}
-      {reactions && reactions.length > 0 && onToggleReaction && (
+      {reactions && reactions.length > 0 && (
         <MessageReactions
           reactions={reactions}
           onToggle={onToggleReaction}

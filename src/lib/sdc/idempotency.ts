@@ -101,6 +101,7 @@ function canonical(value: unknown): unknown {
  */
 export function hashSendRequest(body: Record<string, unknown>): string {
   return hashMaterial({
+    ...(body.acceptance_mode ? { acceptance_mode: body.acceptance_mode } : {}),
     to: typeof body.to === 'string' ? body.to.replace(/\D/g, '') : null,
     type: typeof body.type === 'string' ? body.type : 'text',
     text: body.text ?? null,

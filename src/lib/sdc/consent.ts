@@ -233,7 +233,7 @@ export async function getContactConsent(
 }
 
 /** Throws KareOpsPolicyError when the contact opted out or consent is unreadable. */
-export async function assertContactCanReceive(accountId: string, contactId: string): Promise<void> {
+export async function assertContactCanReceive(accountId: string, contactId: string, { requireOptIn = false } = {}): Promise<void> {
   // Status only: the send path must not depend on the audit columns.
   const { data, error } = await supabaseAdmin()
     .from('sdc_contact_consent')
@@ -244,8 +244,12 @@ export async function assertContactCanReceive(accountId: string, contactId: stri
   if (error) {
     throw new KareOpsPolicyError('consent_unavailable', 'Consent could not be verified. Nothing was sent.', 503);
   }
-  if ((data as { status: ConsentStatus } | null)?.status === 'opted_out') {
+  const status = (data as { status: ConsentStatus } | null)?.status;
+  if (status === 'opted_out') {
     throw new KareOpsPolicyError('contact_opted_out', OPTED_OUT_MESSAGE);
+  }
+  if (requireOptIn && status !== 'opted_in') {
+    throw new KareOpsPolicyError('testing_message_not_allowed', 'An explicit WhatsApp opt-in is required for this test contact.');
   }
 }
 

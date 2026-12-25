@@ -113,7 +113,13 @@ interface MediaDraft {
 interface MessageComposerProps {
   conversationId: string;
   sessionExpired: boolean;
-  onSend: (text: string, replyToId?: string) => void;
+  outboundReason: string | null;
+  onRecheckOutbound: () => void;
+  serviceWindowOnly: boolean;
+  templatesEnabled: boolean;
+  hostedMediaEnabled: boolean;
+  acceptanceMode?: 'simulation' | 'meta_test_text' | 'live_business' | null;
+  onSend: (text: string, replyToId?: string) => Promise<boolean>;
   onSendMedia: (payload: SendMediaPayload) => void;
   onSendInteractive: (payload: InteractiveMessagePayload, replyToId?: string) => void;
   onOpenTemplates: () => void;
@@ -135,6 +141,12 @@ const OPUS_ENCODER_PATH = "/opus/encoderWorker.min.js";
 export function MessageComposer({
   conversationId,
   sessionExpired,
+  outboundReason,
+  onRecheckOutbound,
+  serviceWindowOnly,
+  templatesEnabled,
+  hostedMediaEnabled,
+  acceptanceMode,
   onSend,
   onSendMedia,
   onSendInteractive,
@@ -146,6 +158,7 @@ export function MessageComposer({
   const tGate = useTranslations("GatedButton");
   // KareOps Connect (SDC W3): hide controls the clinic policy refuses.
   const kareOps = useKareOpsPolicy();
+  const mediaEnabled = hostedMediaEnabled || (!serviceWindowOnly && kareOps.outboundMediaEnabled);
 
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -208,7 +221,7 @@ export function MessageComposer({
   const canSend = useCan("send-messages");
   const readOnly = !canSend;
   // Media (like free-form text) is only allowed inside the 24h window.
-  const inputsDisabled = readOnly || sessionExpired;
+  const inputsDisabled = readOnly || sessionExpired || Boolean(outboundReason);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -240,19 +253,19 @@ export function MessageComposer({
 
   const handleSend = useCallback(async () => {
     const trimmed = text.trim();
-    if (!trimmed || sending || sessionExpired) return;
+    if (!trimmed || sending || inputsDisabled) return;
 
     setSending(true);
     try {
-      onSend(trimmed, replyTo?.id);
-      setText("");
+      if (!await onSend(trimmed, replyTo?.id)) return;
+      setText((current) => current.trim() === trimmed ? "" : current);
       if (textareaRef.current) {
         textareaRef.current.style.height = "auto";
       }
     } finally {
       setSending(false);
     }
-  }, [text, sending, sessionExpired, onSend, replyTo?.id]);
+  }, [text, sending, inputsDisabled, onSend, replyTo?.id]);
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -402,6 +415,7 @@ export function MessageComposer({
   // Upload a captured file to chat-media and stage it as a draft.
   const stageUpload = useCallback(
     async (kind: ComposerMediaKind, file: File) => {
+      if (!mediaEnabled) return;
       // Per-kind ceiling mirrors Meta's caps (image 5 MB, etc.) so we
       // reject before upload rather than orphaning an object that Meta
       // would then refuse at send.
@@ -418,7 +432,7 @@ export function MessageComposer({
       }
       setBusy(true);
       try {
-        const { mediaUrl, path } = await uploadAccountMedia(CHAT_MEDIA_BUCKET, file);
+        const { mediaUrl, path } = await uploadAccountMedia(CHAT_MEDIA_BUCKET, file, hostedMediaEnabled ? 'sdc-acceptance' : undefined);
         // Replacing an existing draft? GC the previous object first.
         removeStaged(draftRef.current?.path);
         setDraft({ kind, mediaUrl, path, filename: file.name, caption: "" });
@@ -428,7 +442,7 @@ export function MessageComposer({
         setBusy(false);
       }
     },
-    [removeStaged, t],
+    [removeStaged, t, mediaEnabled, hostedMediaEnabled],
   );
 
   const handlePicked = useCallback(
@@ -526,7 +540,7 @@ export function MessageComposer({
   // ---- Draft send / discard -----------------------------------------
 
   const sendDraft = useCallback(() => {
-    if (!draft || busy) return;
+    if (!draft || busy || inputsDisabled || !mediaEnabled) return;
     onSendMedia({
       kind: draft.kind,
       mediaUrl: draft.mediaUrl,
@@ -541,7 +555,7 @@ export function MessageComposer({
     // The object is now owned by the sent message — clear without GC.
     setDraft(null);
     onClearReply?.();
-  }, [draft, busy, onSendMedia, replyTo?.id, onClearReply]);
+  }, [draft, busy, inputsDisabled, mediaEnabled, onSendMedia, replyTo?.id, onClearReply]);
 
   // Discard GCs the staged object — it was uploaded but never sent.
   const discardDraft = useCallback(() => {
@@ -555,8 +569,19 @@ export function MessageComposer({
 
   // ---- Render --------------------------------------------------------
 
+  if (outboundReason) {
+    return <div className="flex items-center justify-between gap-3 border-t border-border bg-card p-3 text-sm text-muted-foreground">
+      <p role="status">{outboundReason}</p>
+      <Button size="sm" variant="ghost" onClick={onRecheckOutbound}>Check again</Button>
+    </div>;
+  }
+
   return (
     <div className="border-t border-border bg-card p-3">
+      {acceptanceMode && <p role="status" className="mb-2 text-xs text-muted-foreground">{
+        acceptanceMode === 'simulation' ? 'Simulation · no external delivery.' :
+          acceptanceMode === 'live_business' ? 'Live acceptance · sender budget enforced.' : 'Hosted acceptance · Meta test sender.'
+      }</p>}
       {replyTo && (
         <div className="mb-2">
           <ReplyQuote
@@ -569,8 +594,9 @@ export function MessageComposer({
       {sessionExpired && (
         <div className="mb-2 flex items-center justify-between rounded-lg bg-amber-500/10 px-3 py-2">
           <p className="text-xs text-amber-400">
-            {t("sessionExpiredHint")}
+            {serviceWindowOnly ? "A recent inbound WhatsApp message is required. The 23-hour safety window is closed or unverified." : t("sessionExpiredHint")}
           </p>
+          {templatesEnabled && (
           <Button
             variant="ghost"
             size="sm"
@@ -580,6 +606,7 @@ export function MessageComposer({
             <LayoutTemplate className="mr-1 h-3 w-3" />
             {t("templates")}
           </Button>
+          )}
         </div>
       )}
 
@@ -655,7 +682,7 @@ export function MessageComposer({
               the full width; on sm+ it sits inline before the textarea. */}
           <div className="order-2 flex basis-full items-end gap-2 sm:order-1 sm:basis-auto">
           {/* Attach menu — photo / video / document / voice. */}
-          {kareOps.outboundMediaEnabled && (
+          {mediaEnabled && (
           <DropdownMenu>
             <DropdownMenuTrigger
               disabled={inputsDisabled || busy}
@@ -712,10 +739,10 @@ export function MessageComposer({
               <Plus className="h-4 w-4" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="border-border bg-popover">
-              <DropdownMenuItem onClick={() => openInteractiveBuilder()}>
+              {!serviceWindowOnly && <DropdownMenuItem onClick={() => openInteractiveBuilder()}>
                 <MessageSquareDashed className="mr-2 h-4 w-4" />
                 {t("interactiveMessage")}
-              </DropdownMenuItem>
+              </DropdownMenuItem>}
               <DropdownMenuItem onClick={() => setQuickReplyOpen(true)}>
                 <Zap className="mr-2 h-4 w-4" />
                 {t("quickReplies")}
@@ -723,7 +750,7 @@ export function MessageComposer({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <GatedButton
+          {templatesEnabled && <GatedButton
             variant="ghost"
             size="sm"
             canAct={!readOnly}
@@ -733,9 +760,9 @@ export function MessageComposer({
             onClick={onOpenTemplates}
           >
             <LayoutTemplate className="h-4 w-4" />
-          </GatedButton>
+          </GatedButton>}
 
-          {kareOps.externalAiEnabled && (
+          {(kareOps.externalAiEnabled || kareOps.view?.outbound_messaging?.aiDraftSimulation) && (
           <GatedButton
             variant="ghost"
             size="sm"

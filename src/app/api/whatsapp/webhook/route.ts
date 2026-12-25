@@ -1,4 +1,5 @@
 import { NextResponse, after } from 'next/server'
+import { observeLiveSenderDelivery } from '@/lib/sdc/sender-budget'
 import { createClient } from '@supabase/supabase-js'
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption'
 import { markRegisteredFromInbound } from '@/lib/whatsapp/registration-from-inbound'
@@ -156,6 +157,8 @@ interface WhatsAppWebhookEntry {
         status: string
         timestamp: string
         recipient_id: string
+        biz_opaque_callback_data?: string
+        pricing?: { category?: string; billable?: boolean }
         /**
          * Only present when `status === 'failed'`. Meta's reason for the
          * failure — `code` is a stable numeric error code (e.g. 131049),
@@ -385,6 +388,11 @@ async function processWebhook(
         )
         for (const status of value.statuses) {
           await handleStatusUpdate(status, statusAccountId)
+          if (process.env.SDC_ENV === 'development' && statusAccountId && value.metadata?.phone_number_id) {
+            await observeLiveSenderDelivery(statusAccountId, value.metadata.phone_number_id, status).catch(() => {
+              console.warn('[sdc] sender budget reconciliation unavailable')
+            })
+          }
         }
       }
 

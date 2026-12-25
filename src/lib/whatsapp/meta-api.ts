@@ -15,7 +15,10 @@ import { getT } from '@/lib/i18n/translate'
 import { resolveMetaMediaLink } from '@/lib/storage/media-access'
 import { isMediaHeaderKind } from './media-header-types'
 import { isMetaMediaId, parseMetaMediaUrl } from './meta-media-url'
-import { assertManualTestingSend } from '@/lib/sdc/testing-mode'
+import { assertManualTestingSend, assertTestRecipient, hostedSendContext, type HostedManualSender, type HostedTestSender } from '@/lib/sdc/testing-mode'
+import { KareOpsPolicyError } from '@/lib/sdc/policy'
+import { isHostedDevelopment } from '@/lib/sdc/environment'
+import { MEDIA_ROUTE_PREFIX, parseMediaUrl } from '@/lib/storage/media-ref'
 import { assertFreeOnlySend } from '@/lib/sdc/free-only'
 
 const ti = getT('Validation.interactive')
@@ -484,13 +487,41 @@ async function postToMessagesEndpoint(
   phoneNumberId: string,
   accessToken: string,
   body: Record<string, unknown>,
+  sender?: HostedManualSender,
 ): Promise<Response> {
   // KareOps Connect: manual testing mode allowlist. Every send helper in
   // this file reaches Meta through here; a refusal throws before fetch.
-  assertManualTestingSend(body)
-  // SDC Phase 6A: free-only mode sends text only (no template, media,
-  // interactive or reaction can reach Meta from any path).
-  assertFreeOnlySend(body)
+  const hosted = isHostedDevelopment(process.env)
+  if (hosted) {
+    const approved = hostedSendContext(sender?.accountId ?? '', String(body.type), sender?.source)
+    assertTestRecipient(typeof body.to === 'string' && body.recipient === undefined ? body.to : '')
+    if (!approved || !sender || sender.mode !== approved.mode || sender.wabaId !== approved.wabaId ||
+        phoneNumberId !== approved.phoneNumberId || sender.phoneNumberId !== phoneNumberId) {
+      throw new KareOpsPolicyError('testing_message_not_allowed', 'Hosted sending requires the approved Meta test sender. Nothing was sent.')
+    }
+    if (sender.mode === 'simulation') {
+      if (!sender.requestKey) throw new KareOpsPolicyError('testing_message_not_allowed', 'Simulation requires a reserved request key.')
+      if (process.env.KAREOPS_SIMULATION_RESULT === 'refused') {
+        throw new KareOpsPolicyError('testing_message_not_allowed', 'Simulated provider refusal. No external request was made.')
+      }
+      if (process.env.KAREOPS_SIMULATION_RESULT === 'unknown') throw new Error('Simulated unknown delivery outcome')
+      const input = new TextEncoder().encode(JSON.stringify([sender.accountId, sender.requestKey]))
+      const digest = await globalThis.crypto.subtle.digest('SHA-256', input)
+      const id = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+      return Response.json({messages: [{id: `simulated:${id}`}]})
+    }
+    if (sender.mode === 'live_business') {
+      await verifyAcceptanceSender(approved, accessToken, 'LIVE')
+      const { reserveLiveSender } = await import('@/lib/sdc/sender-budget')
+      const id = await reserveLiveSender(sender, String(body.type), String(body.to))
+      body.biz_opaque_callback_data = `sdc8e:${id}`
+    } else {
+      await verifySandboxSender(approved, accessToken)
+    }
+  } else {
+    assertManualTestingSend(body)
+    assertFreeOnlySend(body)
+  }
   const url = `${META_API_BASE}/${phoneNumberId}/messages`
   const response = await fetch(url, {
     method: 'POST',
@@ -499,11 +530,40 @@ async function postToMessagesEndpoint(
       Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify(body),
+    ...(hosted ? { redirect: 'error', signal: AbortSignal.timeout(10_000) } : {}),
   })
   if (!response.ok) {
     await throwMetaError(response, `Meta API error: ${response.status}`)
   }
   return response
+}
+
+/** Verify test number membership and mode with the submitting token. A reported funding ID always blocks. */
+async function verifySandboxSender(sender: HostedTestSender, accessToken: string) {
+  await verifyAcceptanceSender(sender, accessToken, 'SANDBOX')
+}
+
+async function verifyAcceptanceSender(sender: HostedTestSender, accessToken: string, mode: 'SANDBOX' | 'LIVE') {
+  const url = new URL(`${META_API_BASE}/${sender.wabaId}`)
+  url.searchParams.set('fields', 'id,primary_funding_id,phone_numbers{id,account_mode}')
+  try {
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5_000),
+    })
+    if (response.ok) {
+      const info = await response.json() as {
+        id?: string
+        primary_funding_id?: string | null
+        phone_numbers?: { data?: { id?: string; account_mode?: string }[] }
+      }
+      const phones = info.phone_numbers?.data
+      if (info.id === sender.wabaId &&
+          (mode === 'LIVE' || info.primary_funding_id == null || info.primary_funding_id === '') &&
+          Array.isArray(phones) && phones.some(row => row.id === sender.phoneNumberId && row.account_mode === mode)) return
+    }
+  } catch { /* No verified sender. */ }
+  throw new KareOpsPolicyError('testing_message_not_allowed', 'Meta did not verify the approved sender and account mode. Nothing was sent.')
 }
 
 interface PostMessageArgs {
@@ -514,6 +574,7 @@ interface PostMessageArgs {
   type: string
   payload: unknown
   contextMessageId?: string
+  hostedSender?: HostedManualSender
 }
 
 /** Wrap `payload` in Meta's message envelope, send it, return the message id. */
@@ -526,7 +587,7 @@ async function postMessage(args: PostMessageArgs): Promise<MetaSendResult> {
     [type]: payload,
   }
   if (contextMessageId) body.context = { message_id: contextMessageId }
-  const response = await postToMessagesEndpoint(phoneNumberId, accessToken, body)
+  const response = await postToMessagesEndpoint(phoneNumberId, accessToken, body, args.hostedSender)
   const data = await response.json()
   return { messageId: data.messages[0].id }
 }
@@ -539,6 +600,7 @@ export interface SendTextMessageArgs {
   /** Meta's message_id of the message being replied to. Adds a `context` field
    *  so WhatsApp renders the new message as a reply with a quote preview. */
   contextMessageId?: string
+  hostedSender?: HostedManualSender
 }
 
 /**
@@ -556,6 +618,7 @@ export async function sendTextMessage(
     type: 'text',
     payload: { body: text },
     contextMessageId,
+    hostedSender: args.hostedSender,
   })
 }
 
@@ -573,6 +636,7 @@ export interface SendMediaMessageArgs {
   /** Document-only. Shown in the recipient's chat as the file name. Ignored for image/video/audio. */
   filename?: string
   contextMessageId?: string
+  hostedSender?: HostedManualSender
 }
 
 /**
@@ -593,8 +657,17 @@ export async function sendMediaMessage(
   const { phoneNumberId, accessToken, to, accountId, kind, link, caption, filename, contextMessageId } = args
   if (!link) throw new Error('sendMediaMessage requires a link.')
 
+  if (isHostedDevelopment(process.env)) {
+    hostedSendContext(accountId, kind, args.hostedSender?.source)
+    assertTestRecipient(to)
+    const ref = link.startsWith(MEDIA_ROUTE_PREFIX) && !/[?#]/.test(link) ? parseMediaUrl(link) : null
+    if (!ref || ref.bucket !== 'chat-media' || ref.owner.kind !== 'account' || ref.owner.id !== accountId ||
+        !ref.path.startsWith(`account-${accountId}/sdc-acceptance/`)) {
+      throw new KareOpsPolicyError('testing_message_not_allowed', 'Upload a synthetic attachment in the hosted test inbox. External or existing attachments are not eligible.')
+    }
+  }
   // Meta 400s on audio captions/filenames; only documents take a filename.
-  const media: Record<string, unknown> = { link: await resolveMetaMediaLink(link, accountId) }
+  const media: Record<string, unknown> = { link: args.hostedSender?.mode === 'simulation' ? link : await resolveMetaMediaLink(link, accountId) }
   if (caption && kind !== 'audio') media.caption = caption
   if (kind === 'document' && filename) media.filename = filename
 
@@ -605,6 +678,7 @@ export async function sendMediaMessage(
     type: kind,
     payload: media,
     contextMessageId,
+    hostedSender: args.hostedSender,
   })
 }
 
@@ -654,6 +728,7 @@ export interface SendTemplateMessageArgs {
    * in `buttonParams` keyed by index.
    */
   messageParams?: SendTimeParams
+  hostedSender?: HostedManualSender
   /** Meta's message_id of the message being replied to. */
   contextMessageId?: string
 }
@@ -696,7 +771,9 @@ export async function sendTemplateMessage(
       // `messageParams.body` so the new path covers them too.
       body: messageParams?.body ?? params,
       headerText: messageParams?.headerText,
-      headerMediaUrl: await resolveTemplateHeaderLink(template, messageParams, accountId),
+      headerMediaUrl: args.hostedSender?.mode === 'simulation'
+        ? undefined
+        : await resolveTemplateHeaderLink(template, messageParams, accountId),
       headerMediaId: messageParams?.headerMediaId,
       buttonParams: messageParams?.buttonParams,
     })
@@ -720,6 +797,7 @@ export async function sendTemplateMessage(
     type: 'template',
     payload: templatePayload,
     contextMessageId,
+    hostedSender: args.hostedSender,
   })
 }
 

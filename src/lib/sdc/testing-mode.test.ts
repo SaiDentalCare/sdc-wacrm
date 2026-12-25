@@ -5,37 +5,47 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 
 import {
   assertManualTestingSend,
+  acceptanceSimulationEnabled,
+  assertHostedRequestMode,
+  assertSimulatedTemplate,
   automationSuspended,
+  hostedSendContext,
+  outboundAvailability,
   manualTestingMode,
   manualTestingRefusal,
 } from '@/lib/sdc/testing-mode';
 import { KareOpsPolicyError, RESTRICTED_POLICY } from '@/lib/sdc/policy';
+import { isRejectedDashboardSend } from '@/lib/sdc/dashboard-send';
 import { sendMediaMessage, sendTextMessage, sendTypingIndicator } from '@/lib/whatsapp/meta-api';
 import { sendMessageToConversation, SendMessageError } from '@/lib/whatsapp/send-message';
 import { runAutomationsForTrigger, resumeAwaitingReply, resumePendingExecution } from '@/lib/automations/engine';
 import { dispatchInboundToFlows } from '@/lib/flows/engine';
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply';
 
-const { adminCalls, countingAdmin } = vi.hoisted(() => {
+const { adminCalls, countingAdmin, budgetRpc } = vi.hoisted(() => {
   const adminCalls = { count: 0 };
+  const budgetRpc = vi.fn();
   const countingAdmin = () => {
     adminCalls.count++;
     throw new Error('service-role client must not be used while suspended');
   };
-  return { adminCalls, countingAdmin };
+  return { adminCalls, countingAdmin, budgetRpc };
 });
 vi.mock('@/lib/automations/admin-client', () => ({ supabaseAdmin: countingAdmin }));
 vi.mock('@/lib/ai/admin-client', () => ({ supabaseAdmin: countingAdmin }));
-vi.mock('@/lib/flows/admin-client', () => ({ supabaseAdmin: countingAdmin }));
+vi.mock('@/lib/flows/admin-client', () => ({
+  supabaseAdmin: () => process.env.SDC_WHATSAPP_ACCEPTANCE === 'live_business' ? { rpc: budgetRpc } : countingAdmin(),
+}));
 vi.mock('@/lib/whatsapp/encryption', () => ({ decrypt: (v: string) => v, encrypt: (v: string) => v, isLegacyFormat: () => false }));
 vi.mock('@/lib/whatsapp/conversation-scope', () => ({ assertConversationInAccount: vi.fn(async () => undefined) }));
 
 const ON = { KAREOPS_MANUAL_TESTING: 'on', KAREOPS_TEST_RECIPIENTS: '+91 98000 00001, not-a-phone, 15550001111' };
-const fetchMock = vi.fn(async () => new Response(JSON.stringify({ messages: [{ id: 'wamid.ok' }] }), { status: 200 }));
+const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ messages: [{ id: 'wamid.ok' }] }), { status: 200 }));
 
 beforeEach(() => {
   adminCalls.count = 0;
   fetchMock.mockClear();
+  budgetRpc.mockReset();
   vi.stubGlobal('fetch', fetchMock);
   vi.stubEnv('KAREOPS_MANUAL_TESTING', ON.KAREOPS_MANUAL_TESTING);
   vi.stubEnv('KAREOPS_TEST_RECIPIENTS', ON.KAREOPS_TEST_RECIPIENTS);
@@ -52,6 +62,12 @@ describe('configuration', () => {
     expect(mode.enabled).toBe(true);
     expect([...mode.recipients].sort()).toEqual(['15550001111', '919800000001']);
   });
+});
+
+it('discards optimistic bubbles for definite refusals and retains uncertain outcomes', () => {
+  expect(isRejectedDashboardSend(403, 'testing_message_not_allowed')).toBe(true);
+  expect(isRejectedDashboardSend(503, 'consent_unavailable')).toBe(true);
+  expect(isRejectedDashboardSend(502, 'outcome_unknown')).toBe(false);
 });
 
 describe('Meta /messages chokepoint', () => {
@@ -86,6 +102,143 @@ describe('Meta /messages chokepoint', () => {
     await sendTextMessage({ phoneNumberId: 'pn', accessToken: 't', to: '919800000001', text: 'hi' });
     await sendTypingIndicator({ phoneNumberId: 'pn', accessToken: 't', messageId: 'wamid.in' });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('hosted Meta test sender', () => {
+  const account = '11111111-2222-4333-8444-555555555555';
+  const hosted = {
+    SDC_ENV: 'development', NODE_ENV: 'production', SDC_MESSAGING_ENABLED: 'true',
+    SDC_WHATSAPP_ACCEPTANCE: 'meta_test_text', KAREOPS_TEST_NO_FUNDING_VERIFIED: 'true', KAREOPS_TEST_ACCOUNT_ID: account,
+    KAREOPS_TEST_WABA_ID: '123', KAREOPS_TEST_PHONE_NUMBER_ID: '456', KAREOPS_TEST_RECIPIENTS: '+919800000001',
+  };
+  const send = { phoneNumberId: '456', accessToken: 'synthetic', to: '919800000001', text: 'Synthetic acceptance' };
+  beforeEach(() => { for (const [name, value] of Object.entries(hosted)) vi.stubEnv(name, value); });
+
+  it('requires explicit configuration, a non-empty allowlist, and an approved manual account', () => {
+    expect(outboundAvailability(account, hosted).enabled).toBe(true);
+    for (const key of ['SDC_WHATSAPP_ACCEPTANCE', 'SDC_MESSAGING_ENABLED', 'KAREOPS_TEST_NO_FUNDING_VERIFIED', 'KAREOPS_TEST_WABA_ID', 'KAREOPS_TEST_PHONE_NUMBER_ID', 'KAREOPS_TEST_RECIPIENTS']) {
+      expect(outboundAvailability(account, { ...hosted, [key]: '' }).enabled).toBe(false);
+    }
+    expect(outboundAvailability('other-account', hosted).enabled).toBe(false);
+    expect(() => hostedSendContext(account, 'text')).toThrow(/only manual requests/);
+    expect(() => hostedSendContext(account, 'template', 'dental')).toThrow(/message type is disabled/);
+  });
+
+  it('checks Meta sandbox membership before POST and ignores live or unverifiable senders', async () => {
+    const sender = hostedSendContext(account, 'text', 'inbox')!;
+    for (const data of [[{ id: '456', account_mode: 'LIVE' }], [{ id: '457', account_mode: 'SANDBOX' }], [{ id: '456' }]]) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ id: '123', phone_numbers: { data } })));
+      await expect(sendTextMessage({ ...send, hostedSender: sender })).rejects.toMatchObject({ code: 'testing_message_not_allowed' });
+    }
+    const testWaba = { id: '123', phone_numbers: { data: [{ id: '456', account_mode: 'SANDBOX' }] } };
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ...testWaba, primary_funding_id: '789' })));
+    await expect(sendTextMessage({ ...send, hostedSender: sender })).rejects.toMatchObject({ code: 'testing_message_not_allowed' });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(testWaba)));
+    await expect(sendTextMessage({ ...send, hostedSender: sender })).resolves.toEqual({ messageId: 'wamid.ok' });
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/456\/messages$/), expect.objectContaining({ method: 'POST', redirect: 'error' }));
+  });
+
+  it('refuses unsupported entry points, recipient variants and production before any Meta request', async () => {
+    const sender = hostedSendContext(account, 'text', 'dental')!;
+    await expect(sendTextMessage(send)).rejects.toMatchObject({ code: 'testing_message_not_allowed' });
+    await expect(sendTextMessage({ ...send, to: '919800000002', hostedSender: sender })).rejects.toMatchObject({ code: 'testing_recipient_not_allowed' });
+    await expect(sendTextMessage({ ...send, phoneNumberId: '789', hostedSender: sender })).rejects.toMatchObject({ code: 'testing_message_not_allowed' });
+    await expect(sendMediaMessage({ ...send, kind: 'image', link: 'https://example.invalid/synthetic.jpg', accountId: account })).rejects.toMatchObject({ code: 'testing_message_not_allowed' });
+    vi.stubEnv('SDC_ENV', 'production');
+    vi.stubEnv('KAREOPS_PAID_MESSAGING', 'enabled');
+    await expect(sendTextMessage({ ...send, hostedSender: sender })).rejects.toMatchObject({ code: 'testing_message_not_allowed' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('requires an independent inbox opt-in and a fresh private attachment for hosted media', async () => {
+    expect(outboundAvailability(account, hosted).mediaEnabled).toBe(false);
+    vi.stubEnv('KAREOPS_TEST_MEDIA_ENABLED', 'true');
+    expect(() => hostedSendContext(account, 'image', 'dental')).toThrow(/message type is disabled/);
+    const hostedSender = hostedSendContext(account, 'image', 'inbox')!;
+    const media = { ...send, accountId: account, kind: 'image' as const, hostedSender };
+    for (const link of ['https://external.invalid/file.png', `/api/media/chat-media/account-${account}/old.png`]) {
+      await expect(sendMediaMessage({ ...media, link })).rejects.toMatchObject({ code: 'testing_message_not_allowed' });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    const access = vi.spyOn(await import('@/lib/storage/media-access'), 'resolveMetaMediaLink')
+      .mockResolvedValue('https://test.supabase.co/synthetic-signed-media');
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      id: '123', phone_numbers: { data: [{ id: '456', account_mode: 'SANDBOX' }] },
+    })));
+    try {
+      await expect(sendMediaMessage({ ...media, link: `/api/media/chat-media/account-${account}/sdc-acceptance/new.png` })).resolves.toEqual({ messageId: 'wamid.ok' });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/456\/messages$/), expect.objectContaining({
+        body: expect.stringContaining('"type":"image"'),
+      }));
+    } finally { access.mockRestore(); }
+  });
+
+  it('keeps simulation entirely in-process and modes bound to the request', async () => {
+    vi.stubEnv('SDC_WHATSAPP_ACCEPTANCE', 'simulation');
+    vi.stubEnv('KAREOPS_TEST_NO_FUNDING_VERIFIED', 'false');
+    vi.stubEnv('KAREOPS_TEST_MEDIA_ENABLED', 'true');
+    const sender = { ...hostedSendContext(account, 'text', 'inbox')!, requestKey: 'synthetic-acceptance' };
+    expect(() => assertHostedRequestMode(sender, 'live_business')).toThrow(/mode changed/);
+    expect(() => assertHostedRequestMode(sender, undefined)).toThrow(/mode changed/);
+    expect(() => assertHostedRequestMode(sender, 'simulation')).not.toThrow();
+    const first = await sendTextMessage({ ...send, hostedSender: sender });
+    expect(first.messageId).toMatch(/^simulated:/);
+    expect(await sendTextMessage({ ...send, hostedSender: sender })).toEqual(first);
+    const document = { ...send, accountId: account, kind: 'document' as const, hostedSender: sender,
+      link: `/api/media/chat-media/account-${account}/sdc-acceptance/synthetic.pdf` };
+    await expect(sendMediaMessage(document)).resolves.toEqual(first);
+    vi.stubEnv('KAREOPS_SIMULATION_RESULT', 'refused');
+    await expect(sendTextMessage({ ...send, hostedSender: sender })).rejects.toMatchObject({ code: 'testing_message_not_allowed' });
+    vi.stubEnv('KAREOPS_SIMULATION_RESULT', 'unknown');
+    await expect(sendTextMessage({ ...send, hostedSender: sender })).rejects.toThrow(/unknown delivery/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('scopes simulation flags and template evidence to the approved account and exact configured language', () => {
+    vi.stubEnv('SDC_WHATSAPP_ACCEPTANCE', 'simulation');
+    vi.stubEnv('KAREOPS_SIMULATE_TEMPLATES', 'true');
+    vi.stubEnv('KAREOPS_SIMULATION_TEMPLATES', 'marketing:synthetic_demo:en_US');
+    const template = { name: 'synthetic_demo', language: 'en_US', category: 'MARKETING', status: 'APPROVED' };
+    expect(acceptanceSimulationEnabled(account, 'KAREOPS_SIMULATE_TEMPLATES')).toBe(true);
+    expect(acceptanceSimulationEnabled('wrong-account', 'KAREOPS_SIMULATE_TEMPLATES')).toBe(false);
+    expect(() => assertSimulatedTemplate(template)).not.toThrow();
+    for (const input of [{ language: 'en' }, { category: 'UTILITY' }, { status: 'PENDING' }, { header_type: 'document' }]) {
+      expect(() => assertSimulatedTemplate({ ...template, ...input })).toThrow(/outside the simulation allowlist/);
+    }
+    expect(() => hostedSendContext(account, 'template', 'dental')).toThrow(/disabled/);
+    vi.stubEnv('SDC_ENV', 'production');
+    expect(acceptanceSimulationEnabled(account, 'KAREOPS_SIMULATE_TEMPLATES')).toBe(false);
+  });
+
+  it('refuses a missing or duplicate live reservation before POST and correlates only verified acceptance', async () => {
+    vi.stubEnv('SDC_WHATSAPP_ACCEPTANCE', 'live_business');
+    expect(outboundAvailability(account).enabled).toBe(false);
+    vi.stubEnv('KAREOPS_PRODUCTION_WABA_ID', '123');
+    vi.stubEnv('KAREOPS_PRODUCTION_PHONE_NUMBER_ID', '910');
+    expect(outboundAvailability(account).enabled).toBe(false);
+    vi.stubEnv('KAREOPS_PRODUCTION_WABA_ID', '911');
+    expect(outboundAvailability(account).enabled).toBe(true);
+    const sender = { ...hostedSendContext(account, 'text', 'dental')!, requestKey: 'synthetic-live-request' };
+    const graph = () => Response.json({ id: '123', phone_numbers: { data: [{ id: '456', account_mode: 'LIVE' }] } });
+    budgetRpc.mockResolvedValue({ data: null, error: null });
+    fetchMock.mockResolvedValueOnce(graph());
+    await expect(sendTextMessage({ ...send, hostedSender: sender })).rejects.toMatchObject({ code: 'testing_message_not_allowed' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(budgetRpc).toHaveBeenCalledWith('sdc_reserve_sender_budget', expect.objectContaining({ p_phone: '456', p_key: sender.requestKey }));
+    const reservation = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    budgetRpc.mockResolvedValueOnce({ data: reservation, error: null });
+    fetchMock.mockResolvedValueOnce(graph());
+    await expect(sendTextMessage({ ...send, hostedSender: sender })).resolves.toEqual({ messageId: 'wamid.ok' });
+    expect(fetchMock).toHaveBeenLastCalledWith(expect.stringMatching(/\/456\/messages$/), expect.objectContaining({
+      method: 'POST', body: expect.stringContaining(`"biz_opaque_callback_data":"sdc8e:${reservation}"`),
+    }));
+    fetchMock.mockResolvedValueOnce(graph());
+    await expect(sendTextMessage({ ...send, hostedSender: sender })).rejects.toMatchObject({ code: 'testing_message_not_allowed' });
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/messages'))).toHaveLength(1);
   });
 });
 

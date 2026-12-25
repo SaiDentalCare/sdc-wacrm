@@ -139,8 +139,9 @@ describe('wiring', () => {
     expect(post.indexOf('assertFreeOnlySend(body)')).toBeGreaterThan(0);
     expect(post.indexOf('assertFreeOnlySend(body)')).toBeLessThan(post.indexOf('await fetch('));
     const core = read('src/lib/whatsapp/send-message.ts');
-    expect(core).toMatch(/if \(messageType === 'text'\) await assertFreeServiceWindow\(db, conversationId\);/);
-    expect(core.indexOf('assertFreeServiceWindow(db, conversationId)')).toBeLessThan(core.indexOf('const attempt = async'));
+    expect(core).toMatch(/if \(messageType === 'text' \|\| \(hostedSender && messageType !== 'template'\)\) \{\s+await assertFreeServiceWindow\(db, conversationId, \{ simulate: simulated \}\);/);
+    expect(post).toMatch(/await verifySandboxSender\(approved, accessToken\)/);
+    expect(core.indexOf('await assertFreeServiceWindow(db, conversationId,')).toBeLessThan(core.indexOf('const attempt = async'));
     expect(read('src/lib/sdc/policy.ts')).toMatch(/freeOnlyRefusal\(message\) \?\?/);
     expect(read('src/lib/whatsapp/broadcast-core.ts')).toMatch(/freeOnlyRefusal\(\{ messageType: 'template' \}\)/);
     expect(read('src/app/api/v1/messages/route.ts')).toMatch(/freeOnlyRefusal\(\{ messageType: type \}\)/);

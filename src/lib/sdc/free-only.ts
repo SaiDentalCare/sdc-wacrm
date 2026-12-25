@@ -31,6 +31,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { KareOpsPolicyError } from './policy';
+import { hostedAcceptanceMode } from './testing-mode';
 
 /** Meta's customer service window. */
 export const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -110,11 +111,18 @@ export async function readLatestInboundAt(db: SupabaseClient, conversationId: st
 }
 
 /** Text needs a verified free window in the conversation being sent to. */
+export function simulationInboundAt(env: Record<string, string | undefined> = process.env, now = Date.now()): string | null {
+  if (hostedAcceptanceMode(env) !== 'simulation') throw refuse('service_window_unverified');
+  if (env.KAREOPS_SIMULATION_WINDOW === 'unknown') throw refuse('service_window_unverified');
+  return env.KAREOPS_SIMULATION_WINDOW === 'open' ? new Date(now - 60_000).toISOString() : null;
+}
+
 export async function assertFreeServiceWindow(
   db: SupabaseClient,
   conversationId: string,
-  options: { env?: Record<string, string | undefined>; now?: number } = {},
+  options: { env?: Record<string, string | undefined>; now?: number; simulate?: boolean } = {},
 ): Promise<void> {
   if (!freeOnlyMode(options.env)) return;
-  if (!freeWindowState(await readLatestInboundAt(db, conversationId), options.now).open) throw refuse('service_window_closed');
+  const inbound = options.simulate ? simulationInboundAt(options.env, options.now) : await readLatestInboundAt(db, conversationId);
+  if (!freeWindowState(inbound, options.now).open) throw refuse('service_window_closed');
 }

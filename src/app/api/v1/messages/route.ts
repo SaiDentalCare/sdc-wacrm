@@ -64,6 +64,8 @@ import {
   parseContactIdField,
 } from '@/lib/sdc/public-send-guards';
 import { freeOnlyRefusal } from '@/lib/sdc/free-only';
+import { assertHostedRequestMode, assertTestRecipient, hostedSendContext } from '@/lib/sdc/testing-mode';
+import { KareOpsPolicyError } from '@/lib/sdc/policy';
 
 export async function POST(request: Request) {
   try {
@@ -128,7 +130,21 @@ export async function POST(request: Request) {
     // KareOps Connect (SDC Phase 4): with `contact_id` the send goes only to
     // that existing contact. Checked before anything is reserved or created.
     const contactId = parseContactIdField(body.contact_id);
+    const hosted = hostedSendContext(ctx.accountId, type, 'dental');
+    assertHostedRequestMode(hosted, body.acceptance_mode);
+    const idempotencyKey = parseIdempotencyKey(request.headers.get('idempotency-key'));
+    let hostedConversationId: string | null = null;
+    if (hosted) {
+      if (!contactId || !idempotencyKey) return fail('bad_request', 'Hosted acceptance requires an existing contact and Idempotency-Key.', 400);
+      assertTestRecipient(to);
+    }
     if (contactId) await assertExistingContactForSend(ctx.supabase, ctx.accountId, contactId, to);
+    if (hosted) {
+      const { data, error } = await ctx.supabase.from('conversations').select('id')
+        .eq('account_id', ctx.accountId).eq('contact_id', contactId).order('created_at', { ascending: true }).limit(1).maybeSingle();
+      if (error || !data) return fail('testing_message_not_allowed', 'An existing test conversation with inbound WhatsApp activity is required.', 403);
+      hostedConversationId = data.id;
+    }
 
     // KareOps Connect (SDC Phase 4A): the public API sends only approved
     // utility templates without media headers, whatever the caller checked.
@@ -144,7 +160,6 @@ export async function POST(request: Request) {
 
     // KareOps Connect (SDC W1): reserve the Idempotency-Key, if any, before
     // a contact is created or anything is sent.
-    const idempotencyKey = parseIdempotencyKey(request.headers.get('idempotency-key'));
     let reservation: SendReservation | null = null;
     if (idempotencyKey) {
       const begun = await beginSend(ctx.supabase, ctx.accountId, idempotencyKey, hashSendRequest(body));
@@ -156,7 +171,9 @@ export async function POST(request: Request) {
     // Find-or-create the conversation for this phone, then send. Both
     // steps share `SendMessageError`, so one catch maps the whole
     // pipeline to the envelope.
-    const resolved = await resolveConversationByPhone(
+    const resolved = hostedConversationId && contactId
+      ? { conversationId: hostedConversationId, contactId, contactCreated: false, conversationCreated: false }
+      : await resolveConversationByPhone(
       ctx.supabase,
       ctx.accountId,
       to,
@@ -198,6 +215,7 @@ export async function POST(request: Request) {
             ? body.reply_to_message_id
             : null,
         clientReference: idempotencyKey,
+        ...(hosted ? { hostedSource: 'dental' as const } : {}),
       }
     );
 
@@ -213,7 +231,7 @@ export async function POST(request: Request) {
     if (reservation) return await runReservedSend(ctx.supabase, reservation, perform);
     return ok(await perform(() => undefined), 201);
   } catch (err) {
-    if (err instanceof SendMessageError) {
+    if (err instanceof SendMessageError || err instanceof KareOpsPolicyError) {
       return fail(err.code, err.message, err.status);
     }
     return toApiErrorResponse(err);

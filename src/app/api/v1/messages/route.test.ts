@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   afterCallbacks: [] as Array<() => unknown>,
@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   assertExistingContactForSend: vi.fn(),
   assertPublicTemplateAllowed: vi.fn(),
   supabase: { __client: true },
+  accountId: 'account-1',
 }));
 
 vi.mock('next/server', async (importOriginal) => ({
@@ -20,7 +21,7 @@ vi.mock('next/server', async (importOriginal) => ({
 vi.mock('@/lib/auth/api-context', () => ({
   requireApiKey: vi.fn(async () => ({
     supabase: mocks.supabase,
-    accountId: 'account-1',
+    accountId: mocks.accountId,
   })),
 }));
 
@@ -54,6 +55,7 @@ function sendRequest() {
 
 beforeEach(() => {
   mocks.afterCallbacks = [];
+  mocks.accountId = 'account-1';
   mocks.resolveConversationByPhone.mockReset();
   mocks.sendMessageToConversation.mockReset();
   mocks.dispatchWebhookEvent.mockReset();
@@ -64,8 +66,29 @@ beforeEach(() => {
     whatsappMessageId: 'wamid.1',
   });
 });
+afterEach(() => vi.unstubAllEnvs());
 
 describe('POST /api/v1/messages', () => {
+  it('requires the approved hosted recipient, contact and idempotency key before resolving or reserving', async () => {
+    mocks.accountId = '11111111-2222-4333-8444-555555555555';
+    const hosted = {
+      SDC_ENV: 'development', NODE_ENV: 'production', SDC_MESSAGING_ENABLED: 'true',
+      SDC_WHATSAPP_ACCEPTANCE: 'meta_test_text', KAREOPS_TEST_NO_FUNDING_VERIFIED: 'true', KAREOPS_TEST_ACCOUNT_ID: mocks.accountId,
+      KAREOPS_TEST_WABA_ID: '123', KAREOPS_TEST_PHONE_NUMBER_ID: '456', KAREOPS_TEST_RECIPIENTS: '+14155550123',
+    };
+    for (const [name, value] of Object.entries(hosted)) vi.stubEnv(name, value);
+    const request = (to: string, key?: string) => new Request('https://x.test/api/v1/messages', {
+      method: 'POST', headers: key ? { 'Idempotency-Key': key } : {},
+      body: JSON.stringify({ to, text: 'Synthetic acceptance', contact_id: '11111111-2222-4333-8444-555555555555' }),
+    });
+    expect((await POST(request('+14155550123'))).status).toBe(400);
+    expect((await POST(request('+14155550999', 'synthetic-key'))).status).toBe(403);
+    vi.stubEnv('KAREOPS_TEST_RECIPIENTS', '');
+    expect((await POST(request('+14155550123', 'synthetic-key'))).status).toBe(403);
+    expect(mocks.assertExistingContactForSend).not.toHaveBeenCalled();
+    expect(mocks.resolveConversationByPhone).not.toHaveBeenCalled();
+    expect(mocks.sendMessageToConversation).not.toHaveBeenCalled();
+  });
   it('dispatches conversation.created when the API opens a new conversation', async () => {
     mocks.resolveConversationByPhone.mockResolvedValue({
       conversationId: 'cv1',
