@@ -10,6 +10,7 @@ import {
 } from "@/lib/inbox/conversations";
 import type { Conversation, Message, Contact, ConversationStatus } from "@/types";
 import { useRealtime } from "@/hooks/use-realtime";
+import { useAuth } from "@/hooks/use-auth";
 import { ConversationList } from "@/components/inbox/conversation-list";
 import { parseInboxFilter } from "@/lib/inbox/inbox-filters";
 import { MessageThread } from "@/components/inbox/message-thread";
@@ -50,6 +51,7 @@ function InboxPageInner() {
   const t = useTranslations("Inbox.page");
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { accountId } = useAuth();
   /**
    * `?c=<id>` deep-link support. Used when landing here from the
    * dashboard's recent-conversations list so the right thread opens
@@ -203,45 +205,15 @@ function InboxPageInner() {
     }
   }, []);
 
-  // Check WhatsApp connection status on mount
   useEffect(() => {
-    const checkConnection = async () => {
-      const supabase = createClient();
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const user = session?.user;
-
-      if (!user) return;
-
-      // whatsapp_config is one-row-per-account post-multi-user, so
-      // the previous `.eq('user_id', user.id)` would miss the row
-      // for any teammate who didn't personally save the config —
-      // the "WhatsApp not connected" banner would show in the
-      // shared inbox even though the admin had it configured.
-      // Resolve account_id via the profile and query by that.
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("account_id")
-        .eq("user_id", user.id)
-        .maybeSingle();
-      const accountId = profile?.account_id as string | undefined;
-      if (!accountId) {
-        setWhatsappConnected(false);
-        return;
-      }
-
-      const { data } = await supabase
-        .from("whatsapp_config")
-        .select("status")
-        .eq("account_id", accountId)
-        .maybeSingle();
-
-      setWhatsappConnected(data?.status === "connected");
-    };
-
-    checkConnection();
-  }, []);
+    if (!accountId) return;
+    const controller = new AbortController();
+    void createClient().from("whatsapp_config").select("status").eq("account_id", accountId)
+      .abortSignal(controller.signal).maybeSingle().then(({ data }) => {
+        if (!controller.signal.aborted) setWhatsappConnected(data?.status === "connected");
+      });
+    return () => controller.abort();
+  }, [accountId]);
 
   // Handle realtime message events
   const handleMessageEvent = useCallback(
@@ -364,11 +336,22 @@ function InboxPageInner() {
   // WS was disconnected (laptop sleep, network blip, background-tab
   // throttle) are simply lost. We need a way to catch up.
   const { isConnected } = useRealtime({
-    channelName: "inbox-realtime",
     onMessageEvent: handleMessageEvent,
     onConversationEvent: handleConversationEvent,
-    enabled: true,
+    enabled: Boolean(accountId),
   });
+  const lastResync = useRef(0);
+  const resyncPending = useRef(false);
+  const autoResync = useCallback(() => {
+    if (document.hidden || !navigator.onLine) {
+      resyncPending.current = true;
+      return;
+    }
+    resyncPending.current = false;
+    if (Date.now() - lastResync.current < 2_000) return;
+    lastResync.current = Date.now();
+    setResyncToken(value => value + 1);
+  }, []);
 
   /**
    * Bump `resyncToken` whenever the realtime channel transitions from
@@ -386,31 +369,35 @@ function InboxPageInner() {
     if (isConnected && !wasConnectedRef.current) {
       // false → true transition
       if (initialConnectDoneRef.current) {
-        setResyncToken((n) => n + 1);
+        autoResync();
       } else {
         initialConnectDoneRef.current = true;
       }
     }
     wasConnectedRef.current = isConnected;
-  }, [isConnected]);
+  }, [isConnected, autoResync]);
 
   /**
-   * Refetch when the tab regains focus. Background tabs may have their
-   * WS throttled by the browser even without a full disconnect, so a
-   * visibilitychange → visible is a reliable signal that we may have
-   * missed events. Cheap to fire; the children dedupe on their own.
+   * Catch up after a sustained background period. A brief hide/show
+   * with an intact connection does not require reloading the inbox.
    */
   useEffect(() => {
+    let hiddenAt = document.hidden ? Date.now() : null;
     const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        setResyncToken((n) => n + 1);
+      if (document.hidden) {
+        hiddenAt = Date.now();
+      } else {
+        if (resyncPending.current || (hiddenAt !== null && Date.now() - hiddenAt >= 30_000)) autoResync();
+        hiddenAt = null;
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", autoResync);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", autoResync);
     };
-  }, []);
+  }, [autoResync]);
 
   /**
    * Manual refresh trigger for the thread-header refresh button.
@@ -419,6 +406,7 @@ function InboxPageInner() {
    * separate code path to keep in sync.
    */
   const handleManualRefresh = useCallback(() => {
+    lastResync.current = Date.now();
     setResyncToken((n) => n + 1);
   }, []);
 

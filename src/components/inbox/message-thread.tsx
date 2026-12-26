@@ -385,7 +385,7 @@ export function MessageThread({
     if (!conversationId) return;
 
     const supabase = createClient();
-    let cancelled = false;
+    const controller = new AbortController();
 
     (async () => {
       setLoading(true);
@@ -396,9 +396,10 @@ export function MessageThread({
         .eq("conversation_id", conversationId)
         .order("created_at", { ascending: false })
         .order("id", { ascending: false })
-        .limit(MESSAGE_PAGE_SIZE);
+        .limit(MESSAGE_PAGE_SIZE)
+        .abortSignal(controller.signal);
 
-      if (cancelled) return;
+      if (controller.signal.aborted) return;
 
       if (error) {
         console.error("Failed to fetch messages:", error);
@@ -411,12 +412,10 @@ export function MessageThread({
         onMessagesLoadedRef.current(newestPage, conversationId);
       }
 
-      if (!cancelled) setLoading(false);
+      setLoading(false);
     })();
 
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
     // `resyncToken` is included so the parent can force a refetch when
     // the realtime channel reconnects or the tab regains focus —
     // realtime is best-effort and any message events sent while the WS
