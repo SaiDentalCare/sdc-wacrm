@@ -1,4 +1,3 @@
-# wacrm — open-source WhatsApp CRM
 
 > **KareOps Connect (SDC branch).** This fork runs as *KareOps Connect*, Sai
 > Dental Care's shared WhatsApp inbox, with an isolated set of clinic patches
