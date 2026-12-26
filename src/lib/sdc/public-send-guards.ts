@@ -23,6 +23,7 @@ import { normalizePhone, parseInternationalPhone } from '@/lib/whatsapp/phone-ut
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import { SendMessageError } from '@/lib/whatsapp/send-message';
 import type { MessageTemplate } from '@/types';
+import { templateContentHash } from './utility-templates';
 
 const MISMATCH =
   'The contact_id does not belong to an existing contact with this number. Nothing was sent or created.';
@@ -88,6 +89,8 @@ export interface ApiTemplate {
   body_param_count: number;
   footer_text: string | null;
   has_dynamic_buttons: boolean;
+  /** SDC 9B.1: hash of the synced content; Dental binds it from preview to submission. */
+  content_hash: string;
 }
 
 const VARIABLE = /\{\{\s*(\d+)\s*\}\}/g;
@@ -117,6 +120,8 @@ export function serializeTemplate(row: MessageTemplate): ApiTemplate {
     has_dynamic_buttons: (row.buttons ?? []).some(
       (button) => button.type === 'COPY_CODE' || (button.type === 'URL' && /\{\{/.test(button.url ?? '')),
     ),
+    // SDC 9B.1: binds a Dental preview to exactly this synced content (see utility-templates.ts).
+    content_hash: templateContentHash(row),
   };
 }
 

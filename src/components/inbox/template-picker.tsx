@@ -37,6 +37,9 @@ interface TemplatePickerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (template: MessageTemplate, values: TemplateSendValues) => void;
+  /** SDC 9B.1: limits the list (for example to the test-sender utility allowlist). */
+  filter?: (template: MessageTemplate) => boolean;
+  notice?: string;
 }
 
 function renderBodyPreview(body: string, params: string[]): string {
@@ -84,6 +87,8 @@ export function TemplatePicker({
   open,
   onOpenChange,
   onSelect,
+  filter,
+  notice,
 }: TemplatePickerProps) {
   const t = useTranslations("Inbox.templatePicker");
 
@@ -128,7 +133,8 @@ export function TemplatePicker({
         console.error("Failed to fetch templates:", error);
         setTemplates([]);
       } else {
-        setTemplates((data as MessageTemplate[]) ?? []);
+        const rows = (data as MessageTemplate[]) ?? [];
+        setTemplates(filter ? rows.filter(filter) : rows);
       }
       setLoading(false);
     })();
@@ -136,7 +142,7 @@ export function TemplatePicker({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, filter]);
 
   function resetSelection() {
     setSelected(null);
@@ -206,6 +212,7 @@ export function TemplatePicker({
               ? t("fillPlaceholders")
               : t("pickTemplate")}
           </DialogDescription>
+          {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
         </DialogHeader>
 
         {!selected ? (

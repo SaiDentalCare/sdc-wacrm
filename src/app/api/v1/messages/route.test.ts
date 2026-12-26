@@ -89,6 +89,27 @@ describe('POST /api/v1/messages', () => {
     expect(mocks.resolveConversationByPhone).not.toHaveBeenCalled();
     expect(mocks.sendMessageToConversation).not.toHaveBeenCalled();
   });
+  it('SDC 9B.1: lifts free-only only for templates on the Meta test sender with the utility switch', async () => {
+    mocks.accountId = '11111111-2222-4333-8444-555555555555';
+    for (const [name, value] of Object.entries({
+      SDC_ENV: 'development', NODE_ENV: 'production', SDC_MESSAGING_ENABLED: 'true',
+      SDC_WHATSAPP_ACCEPTANCE: 'meta_test_text', KAREOPS_TEST_NO_FUNDING_VERIFIED: 'true', KAREOPS_TEST_ACCOUNT_ID: mocks.accountId,
+      KAREOPS_TEST_WABA_ID: '123', KAREOPS_TEST_PHONE_NUMBER_ID: '456', KAREOPS_TEST_RECIPIENTS: '+14155550123',
+    })) vi.stubEnv(name, value);
+    const template = () => new Request('https://x.test/api/v1/messages', {
+      method: 'POST',
+      body: JSON.stringify({ to: '+14155550123', type: 'template', template: { name: 'appointment_update', language: 'en_US', params: ['Asha'] }, contact_id: mocks.accountId }),
+    });
+    const off = await POST(template());
+    expect([off.status, (await off.json()).error.code]).toEqual([403, 'paid_message_blocked']);
+    vi.stubEnv('SDC_UTILITY_TEMPLATES', 'enabled');
+    vi.stubEnv('SDC_UTILITY_TEMPLATE_ALLOWLIST', 'appointment_update:en_US');
+    // Past the free-only gate; the hosted Idempotency-Key requirement is next.
+    expect((await POST(template())).status).toBe(400);
+    vi.stubEnv('SDC_WHATSAPP_ACCEPTANCE', 'live_business');
+    expect((await POST(template())).status).toBe(403);
+    expect(mocks.sendMessageToConversation).not.toHaveBeenCalled();
+  });
   it('dispatches conversation.created when the API opens a new conversation', async () => {
     mocks.resolveConversationByPhone.mockResolvedValue({
       conversationId: 'cv1',

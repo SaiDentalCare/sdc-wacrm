@@ -7,7 +7,8 @@
 // Response (200):
 //   { "data": [ { name, language, category, status, header_type,
 //                 header_has_variables, body_text, body_param_count,
-//                 footer_text, has_dynamic_buttons } ] }
+//                 footer_text, has_dynamic_buttons, content_hash } ] }
+// `content_hash` (SDC 9B.1): SHA-256 of the synced content, bound by Dental.
 // `category` is lower-case (`utility` | `marketing` | `authentication`);
 // `status` is the normalized Meta status (`APPROVED`, `PENDING`, …).
 // `body_param_count` is -1 when the body uses named placeholders.

@@ -635,6 +635,13 @@ export function WhatsAppConfig() {
           <AlertTitle>WhatsApp acceptance · {outbound.acceptanceMode?.replaceAll('_', ' ') ?? 'inbound only'}</AlertTitle>
           <AlertDescription>
             <p>{outbound.reason ?? (outbound.acceptanceMode === 'simulation' ? 'Messages are simulated without external delivery.' : 'Only approved test recipients can receive messages.')}</p>
+            {!outbound.reason && outbound.acceptanceMode && (
+              <p className="mt-1">Templates · {outbound.acceptanceMode === 'simulation'
+                ? (outbound.templateSimulation ? 'simulated only, no Meta delivery' : 'off')
+                : outbound.acceptanceMode === 'meta_test_text'
+                  ? (outbound.utilityTemplates ? `utility templates delivered by the Meta test sender (${outbound.utilityTemplateAllowlist?.length ?? 0} allowlisted)` : 'off')
+                  : 'not available in controlled live'}</p>
+            )}
             {budget && (
               <p className="mt-1">Daily held or charged {inr(budget.daily_used)} of {inr(budget.daily_limit)} · Monthly {inr(budget.monthly_used)} of {inr(budget.monthly_limit)} · Unresolved attempts {budget.unresolved}</p>
             )}

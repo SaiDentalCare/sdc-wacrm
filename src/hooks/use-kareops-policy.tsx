@@ -18,6 +18,9 @@ export interface KareOpsPolicyView {
     acceptanceMode?: 'simulation' | 'meta_test_text' | 'live_business' | null;
     simulatedWindowOpen?: boolean;
     templateSimulation?: boolean;
+    /** SDC 9B.1: allowlisted utility templates on the unfunded Meta test sender. */
+    utilityTemplates?: boolean;
+    utilityTemplateAllowlist?: string[];
     reactionSimulation?: boolean;
     aiDraftSimulation?: boolean;
     scenarios?: string[];

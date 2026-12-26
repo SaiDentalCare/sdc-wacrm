@@ -54,6 +54,7 @@ import { assertMessageAllowed, KareOpsPolicyError } from '@/lib/sdc/policy';
 import { assertSimulatedTemplate, assertTestRecipient, hostedSendContext, type HostedSendSource, type HostedManualSender } from '@/lib/sdc/testing-mode';
 import { assertContactCanReceive } from '@/lib/sdc/consent';
 import { assertFreeServiceWindow } from '@/lib/sdc/free-only';
+import { assertAllowlistedUtilityTemplate, assertTemplateContentHash, assertUtilityTemplateParams, revalidateUtilityTemplate } from '@/lib/sdc/utility-templates';
 import { redactPhone, redactPortalTokens } from '@/lib/sdc/redact';
 
 export const MEDIA_KINDS = ['image', 'video', 'document', 'audio'] as const;
@@ -100,6 +101,8 @@ export interface SendMessageParams {
   templateParams?: string[];
   /** Structured template params (header/body/buttons). */
   templateMessageParams?: unknown;
+  /** SDC 9B.1: the synced content hash the caller confirmed (required from Dental). */
+  templateContentHash?: string | null;
   /** Structured payload for `messageType === 'interactive'`. */
   interactivePayload?: InteractiveMessagePayload | null;
   replyToMessageId?: string | null;
@@ -389,12 +392,28 @@ export async function sendMessageToConversation(
         throw new KareOpsPolicyError('testing_template_not_allowed', 'Select the exact approved template language for simulation.');
       }
     }
+    // SDC 9B.1: the unfunded test sender sends only allowlisted utility templates with valid values.
+    let utilityVariables = -1;
+    if (hostedSender?.mode === 'meta_test_text' && messageType === 'template') {
+      utilityVariables = assertAllowlistedUtilityTemplate(templateRow, templateLanguage);
+      // Dental binds the synced content at confirmation; a later sync that changed it is refused.
+      if (templateRow) assertTemplateContentHash(templateRow, params.templateContentHash, params.hostedSource === 'dental');
+      const structured = templateMessageParams && typeof templateMessageParams === 'object'
+        ? templateMessageParams as { headerText?: unknown; buttonParams?: unknown } : {};
+      assertUtilityTemplateParams(utilityVariables, templateBodyParams(templateParams, templateMessageParams), structured);
+    }
     if (!hostedSender) await assertMessageAllowed(accountId, { messageType, template: templateRow });
     // Manual testing mode: only allowlisted numbers (a BSUID never matches).
     assertTestRecipient(hasValidPhone ? sanitizedPhone : '');
     // SDC Phase 6A free-only: text only inside the verified 23-hour window.
     if (messageType === 'text' || (hostedSender && messageType !== 'template')) {
       await assertFreeServiceWindow(db, conversationId, { simulate: simulated });
+    }
+    // Last check before submission: Meta's current definition, read again for every send.
+    if (hostedSender && utilityVariables >= 0 && templateRow) {
+      hostedSender = { ...hostedSender, verifiedTemplate: await revalidateUtilityTemplate({
+        wabaId: hostedSender.wabaId, accessToken, row: templateRow, language: sendLanguage, bodyParams: utilityVariables,
+      }) };
     }
   } catch (err) {
     if (err instanceof KareOpsPolicyError) {

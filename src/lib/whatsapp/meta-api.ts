@@ -499,6 +499,15 @@ async function postToMessagesEndpoint(
         phoneNumberId !== approved.phoneNumberId || sender.phoneNumberId !== phoneNumberId) {
       throw new KareOpsPolicyError('testing_message_not_allowed', 'Hosted sending requires the approved Meta test sender. Nothing was sent.')
     }
+    // SDC 9B.1: a real template leaves only on the unfunded test sender, and only the exact template
+    // that the pre-submission Meta revalidation approved for this request.
+    if (body.type === 'template' && sender.mode !== 'simulation') {
+      const template = body.template as { name?: unknown; language?: { code?: unknown } } | undefined
+      if (sender.mode !== 'meta_test_text' || !sender.verifiedTemplate ||
+          sender.verifiedTemplate !== `${String(template?.name)}:${String(template?.language?.code)}`) {
+        throw new KareOpsPolicyError('template_not_allowed', 'This template was not revalidated with Meta for the test sender. Nothing was sent.')
+      }
+    }
     if (sender.mode === 'simulation') {
       if (!sender.requestKey) throw new KareOpsPolicyError('testing_message_not_allowed', 'Simulation requires a reserved request key.')
       if (process.env.KAREOPS_SIMULATION_RESULT === 'refused') {

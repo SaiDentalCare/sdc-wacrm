@@ -68,7 +68,11 @@ export type KareOpsErrorCode =
   | 'welcome_already_sent'
   | 'welcome_stale'
   | 'welcome_unverifiable'
-  | 'welcome_text_not_allowed';
+  | 'welcome_text_not_allowed'
+  // SDC Phase 9B.1 utility templates on the Meta test sender (utility-templates.ts).
+  | 'template_not_allowed'
+  | 'template_changed'
+  | 'template_params_invalid';
 
 /** A refusal by clinic policy or patient consent. Never retryable as-is. */
 export class KareOpsPolicyError extends Error {

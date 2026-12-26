@@ -177,6 +177,23 @@ Domain error codes beyond the table above: `whatsapp_not_configured`
 (400), `meta_error` (502 — the request reached Meta and it rejected the
 send), `template_malformed` (500).
 
+KareOps Connect (SDC Phase 9B.1): under SDC free-only mode `template` is
+refused with `paid_message_blocked`, except in hosted development on the
+unfunded Meta test sender (`SDC_WHATSAPP_ACCEPTANCE=meta_test_text`) with
+`SDC_UTILITY_TEMPLATES=enabled`. Then only an exact `name:language` pair from
+`SDC_UTILITY_TEMPLATE_ALLOWLIST` is sent, with positional body values only
+(1–60 characters each, single line, no links), and the service window is not
+required. Each send needs an `Idempotency-Key`, an existing `contact_id`, an
+opted-in test recipient and `acceptance_mode: "meta_test_text"`. Immediately
+before submission Connect re-reads the template from Meta (APPROVED, UTILITY,
+same language, header, body, footer and buttons) and the WABA funding.
+Buttons may only be QUICK_REPLY, PHONE_NUMBER or a static URL to `/portal…`
+on an origin in `KAREOPS_WELCOME_LINK_ORIGINS`. Dental also sends
+`template.content_hash`, the value `GET /api/v1/templates` returned when
+staff confirmed the message; a different current hash is refused. Refusals
+are 403 and nothing is sent: `template_not_allowed`, `template_changed` or
+`template_params_invalid`.
+
 KareOps Connect (SDC Phase 4B): when a send that carries an
 `Idempotency-Key` is refused by Meta with a 4xx, the `meta_error` body also
 carries Meta's identifiers, never more of Meta's text than `message`
@@ -499,8 +516,13 @@ templates it must not send before asking to send one. Response:
 { "data": [ { "name": "appointment_update", "language": "en", "category": "utility",
               "status": "APPROVED", "header_type": null, "header_has_variables": false,
               "body_text": "Hello {{1}}, your visit is on {{2}}.", "body_param_count": 2,
-              "footer_text": null, "has_dynamic_buttons": false } ] }
+              "footer_text": null, "has_dynamic_buttons": false,
+              "content_hash": "<64 hex characters>" } ] }
 ```
+
+`content_hash` (SDC Phase 9B.1) is a SHA-256 over the row's name, language,
+category, status, header text, body, footer and buttons. It changes whenever
+a sync changes any of them.
 
 `category` is lower-case; `status` is the normalized Meta status;
 `body_param_count` is `-1` for named placeholders. No ids, media URLs or

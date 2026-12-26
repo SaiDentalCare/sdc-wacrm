@@ -51,7 +51,7 @@ describe('template projection', () => {
 
   it('exposes category, status, parameter count and risky features, never ids or media', () => {
     const t = serializeTemplate({ ...base, header_type: 'image', header_media_url: 'https://x/y.png', sample_values: { body: ['A', 'B'] } });
-    expect(t).toEqual({ name: 'appt_update', language: 'en', category: 'utility', status: 'APPROVED', header_type: 'image', header_has_variables: false, body_text: 'Hi {{1}}, see you on {{2}}.', body_param_count: 2, footer_text: null, has_dynamic_buttons: false });
+    expect(t).toEqual({ name: 'appt_update', language: 'en', category: 'utility', status: 'APPROVED', header_type: 'image', header_has_variables: false, body_text: 'Hi {{1}}, see you on {{2}}.', body_param_count: 2, footer_text: null, has_dynamic_buttons: false, content_hash: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect(JSON.stringify(t)).not.toMatch(/x\/y\.png|t1|u1/);
   });
 

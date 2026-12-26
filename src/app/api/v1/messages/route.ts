@@ -64,7 +64,7 @@ import {
   parseContactIdField,
 } from '@/lib/sdc/public-send-guards';
 import { freeOnlyRefusal } from '@/lib/sdc/free-only';
-import { assertHostedRequestMode, assertTestRecipient, hostedSendContext } from '@/lib/sdc/testing-mode';
+import { assertHostedRequestMode, assertTestRecipient, hostedSendContext, outboundAvailability } from '@/lib/sdc/testing-mode';
 import { KareOpsPolicyError } from '@/lib/sdc/policy';
 
 export async function POST(request: Request) {
@@ -124,7 +124,10 @@ export async function POST(request: Request) {
     // KareOps Connect (SDC Phase 6A): free-only mode sends text only. Refused
     // before anything is reserved or created, so the refusal is definite.
     // (Text outside the 23-hour window is refused by the send core.)
-    const freeOnly = freeOnlyRefusal({ messageType: type });
+    // SDC 9B.1: on the unfunded Meta test sender, allowlisted utility templates are the one exception;
+    // the send core checks the template, its values and Meta's current definition before submission.
+    const testSenderTemplate = type === 'template' && outboundAvailability(ctx.accountId).utilityTemplates;
+    const freeOnly = testSenderTemplate ? null : freeOnlyRefusal({ messageType: type });
     if (freeOnly) return fail(freeOnly.code, freeOnly.message, freeOnly.status);
 
     // KareOps Connect (SDC Phase 4): with `contact_id` the send goes only to
@@ -209,6 +212,7 @@ export async function POST(request: Request) {
           typeof template?.language === 'string' ? template.language : null,
         templateParams,
         templateMessageParams,
+        templateContentHash: typeof template?.content_hash === 'string' ? template.content_hash : null,
         interactivePayload,
         replyToMessageId:
           typeof body.reply_to_message_id === 'string'

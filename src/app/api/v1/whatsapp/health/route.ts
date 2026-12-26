@@ -22,7 +22,9 @@ export async function GET(request: Request) {
     const refresh = new URL(request.url).searchParams.get('refresh') === '1';
     if (new URL(request.url).searchParams.get('acceptance') === '1') {
       const outbound = await accountOutboundAvailability(ctx.supabase, ctx.accountId);
-      return ok({ hosted_test_send: outbound.enabled && Boolean(outbound.acceptanceMode), acceptance_mode: outbound.acceptanceMode });
+      return ok({ hosted_test_send: outbound.enabled && Boolean(outbound.acceptanceMode), acceptance_mode: outbound.acceptanceMode,
+        // SDC 9B.1: whether staff-confirmed utility templates may use the Meta test sender.
+        utility_templates: outbound.enabled && outbound.utilityTemplates === true });
     }
     return ok(await getMetaHealth(ctx.supabase, ctx.accountId, { refresh }));
   } catch (err) {

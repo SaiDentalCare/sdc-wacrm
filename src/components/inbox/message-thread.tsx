@@ -212,7 +212,15 @@ export function MessageThread({
   const serviceWindowOnly = outbound?.serviceWindowOnly ?? true;
   const allowedText = outbound?.enabled === true && !outboundReason;
   const allowedOther = allowedText && !serviceWindowOnly;
-  const allowedTemplates = allowedOther || (allowedText && outbound?.templateSimulation === true);
+  const utilityTemplates = allowedText && outbound?.utilityTemplates === true;
+  const allowedTemplates = allowedOther || (allowedText && outbound?.templateSimulation === true) || utilityTemplates;
+  // SDC 9B.1: offer only the exact allowlisted utility templates; the server checks them again.
+  const utilityAllowlist = outbound?.utilityTemplateAllowlist;
+  const templateFilter = useMemo(() => {
+    if (!utilityTemplates) return undefined;
+    const allowed = new Set(utilityAllowlist ?? []);
+    return (template: MessageTemplate) => String(template.category).toLowerCase() === 'utility' && allowed.has(`${template.name}:${template.language}`);
+  }, [utilityTemplates, utilityAllowlist]);
   const hostedMediaEnabled = allowedText && outbound?.mediaEnabled === true;
   const acceptanceMode = outbound?.acceptanceMode;
   const simulatedWindow = acceptanceMode === 'simulation' && outbound?.simulatedWindowOpen === true;
@@ -1370,6 +1378,8 @@ export function MessageThread({
         open={templateModalOpen && allowedTemplates}
         onOpenChange={setTemplateModalOpen}
         onSelect={handleSendTemplate}
+        filter={templateFilter}
+        notice={utilityTemplates ? 'Meta test sender · allowlisted utility templates only. Sent outside the 24-hour window if needed; Meta is checked again before sending.' : undefined}
       />
 
       {/* Full-size viewer for the thread's images/videos. Renders nothing

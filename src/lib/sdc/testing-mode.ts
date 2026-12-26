@@ -25,6 +25,7 @@
 
 import { KareOpsPolicyError } from './policy';
 import { isHostedDevelopment } from './environment';
+import { utilityTemplateDelivery } from './utility-templates';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 export interface ManualTestingMode {
@@ -59,7 +60,11 @@ type Environment = Record<string, string | undefined>;
 export type HostedSendSource = 'inbox' | 'dental';
 export type HostedAcceptanceMode = 'simulation' | 'meta_test_text' | 'live_business';
 export type HostedTestSender = { accountId: string; wabaId: string; phoneNumberId: string };
-export type HostedManualSender = HostedTestSender & { source: HostedSendSource; mode: HostedAcceptanceMode; requestKey?: string };
+export type HostedManualSender = HostedTestSender & {
+  source: HostedSendSource; mode: HostedAcceptanceMode; requestKey?: string;
+  /** SDC 9B.1: `name:language` approved by the pre-submission Meta revalidation for this request only. */
+  verifiedTemplate?: string;
+};
 export const ACCEPTANCE_SCENARIOS = {
   automation: 'KAREOPS_SIMULATE_AUTOMATION',
   internal_flow: 'KAREOPS_SIMULATE_INTERNAL_FLOWS',
@@ -97,9 +102,13 @@ export function outboundAvailability(accountId: string, env: Environment = proce
   const reason = outboundRestriction(env)
     ?? (sandbox && sender?.accountId !== accountId ? 'This account is outside the hosted WhatsApp acceptance scope.' : null)
     ?? (mode.enabled && mode.recipients.size === 0 ? 'No approved WhatsApp test recipients are configured.' : null);
+  const utility = !reason && acceptanceMode === 'meta_test_text' && utilityTemplateDelivery(env).enabled;
   return { deployment: env.SDC_ENV ?? null, enabled: !reason, reason, testSenderOnly: acceptanceMode === 'meta_test_text', acceptanceMode,
     simulatedWindowOpen: acceptanceMode === 'simulation' && env.KAREOPS_SIMULATION_WINDOW === 'open',
     templateSimulation: !reason && acceptanceMode === 'simulation' && env.KAREOPS_SIMULATE_TEMPLATES === 'true',
+    // SDC 9B.1: staff-confirmed utility templates, unfunded Meta test sender stage only.
+    utilityTemplates: utility,
+    utilityTemplateAllowlist: utility ? [...utilityTemplateDelivery(env).allowlist] : [],
     reactionSimulation: !reason && acceptanceMode === 'simulation' && env.KAREOPS_SIMULATE_REACTIONS === 'true',
     aiDraftSimulation: !reason && acceptanceMode === 'simulation' && env.KAREOPS_SIMULATE_AI_DRAFTS === 'true',
     scenarios: !reason && acceptanceMode === 'simulation'
@@ -137,13 +146,13 @@ export function hostedSendContext(accountId: string, messageType: string, source
   if (!availability.enabled || !sender || (source !== 'inbox' && source !== 'dental')) {
     throw new KareOpsPolicyError('testing_message_not_allowed', availability.reason ?? 'Hosted acceptance allows only manual requests from the inbox or Dental.');
   }
-  const supported = messageType === 'text' || (source === 'inbox' && (
+  const supported = messageType === 'text' || (availability.utilityTemplates && messageType === 'template') || (source === 'inbox' && (
     (availability.mediaEnabled && HOSTED_MEDIA_TYPES.has(messageType)) ||
     (availability.templateSimulation && messageType === 'template') ||
     (availability.reactionSimulation && messageType === 'reaction')
   ));
   if (!supported) {
-    throw new KareOpsPolicyError('testing_message_not_allowed', 'This message type is disabled for hosted acceptance. Only the approved test text or inbox media stage can send.');
+    throw new KareOpsPolicyError('testing_message_not_allowed', 'This message type is disabled for hosted acceptance. Only the approved test text, inbox media or utility template stage can send.');
   }
   if (!availability.acceptanceMode) throw new KareOpsPolicyError('testing_message_not_allowed', 'Hosted WhatsApp acceptance is off.');
   return { ...sender, source, mode: availability.acceptanceMode };
