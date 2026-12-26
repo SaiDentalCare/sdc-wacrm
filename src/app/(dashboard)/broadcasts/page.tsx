@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useState, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { Broadcast } from '@/types';
@@ -18,6 +18,7 @@ import { useCan } from '@/hooks/use-can';
 import { GatedButton } from '@/components/ui/gated-button';
 import { getBroadcastStatus } from '@/lib/broadcast-status';
 import { useTranslations } from 'next-intl';
+import { startVisiblePoll } from '@/lib/visible-poll';
 
 /**
  * Poll cadence while any broadcast is sending. Kept modest so we don't
@@ -67,29 +68,39 @@ export default function BroadcastsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Used to kick off polling only while something is actively sending.
-  const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pending = useRef<AbortController | null>(null);
 
-  async function fetchBroadcasts() {
+  const fetchBroadcasts = useCallback(async () => {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
     try {
       const supabase = createClient();
       const { data, error: fetchError } = await supabase
         .from('broadcasts')
         .select('*')
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false })
+        .abortSignal(controller.signal);
 
+      if (controller.signal.aborted) return;
       if (fetchError) throw fetchError;
       setBroadcasts(data ?? []);
+      setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('errorLoad'));
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : t('errorLoad'));
     } finally {
-      setLoading(false);
+      if (pending.current === controller) pending.current = null;
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }
+  }, [t]);
 
   useEffect(() => {
-    fetchBroadcasts();
-  }, []);
+    void fetchBroadcasts();
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [fetchBroadcasts]);
 
   const anySending = useMemo(
     () => broadcasts.some((b) => b.status === 'sending'),
@@ -97,40 +108,8 @@ export default function BroadcastsPage() {
   );
 
   useEffect(() => {
-    function startPolling() {
-      if (pollTimer.current) return;
-      pollTimer.current = setInterval(fetchBroadcasts, POLL_INTERVAL_MS);
-    }
-    function stopPolling() {
-      if (!pollTimer.current) return;
-      clearInterval(pollTimer.current);
-      pollTimer.current = null;
-    }
-
-    // Pause polling while the tab is hidden — keeps Supabase cold when
-    // the user is away, and ensures a fresh fetch the moment they
-    // refocus so they don't see stale data on return.
-    function handleVisibilityChange() {
-      if (!anySending) return;
-      if (document.visibilityState === 'hidden') {
-        stopPolling();
-      } else {
-        fetchBroadcasts();
-        startPolling();
-      }
-    }
-
-    if (anySending && document.visibilityState === 'visible') {
-      startPolling();
-    } else {
-      stopPolling();
-    }
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      stopPolling();
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [anySending]);
+    if (anySending) return startVisiblePoll(fetchBroadcasts, POLL_INTERVAL_MS);
+  }, [anySending, fetchBroadcasts]);
 
   if (loading) {
     return (

@@ -52,10 +52,10 @@ const STATUS_COLORS: Record<ConversationStatus, string> = {
 };
 
 
-async function readPage(cursor: Conversation | null) {
+async function readPage(cursor: Conversation | null, signal: AbortSignal) {
   let query = createClient().from('conversations').select(CONVERSATION_SELECT)
     .order('last_message_at', { ascending: false, nullsFirst: false }).order('id', { ascending: false })
-    .limit(INBOX_PAGE_SIZE + 1);
+    .limit(INBOX_PAGE_SIZE + 1).abortSignal(signal);
   if (cursor) query = query.or(inboxCursorFilter(cursor));
   const { data, error } = await query;
   if (error) throw error;
@@ -103,6 +103,7 @@ export function ConversationList({
   const [cursor, setCursor] = useState<Conversation | null>(null);
   const generation = useRef(0);
   const loadingPage = useRef(false);
+  const pageRequest = useRef<AbortController | null>(null);
   const deepLink = useRef(deepLinkId);
   // Contact-based filters (issue #272). Tags use OR logic (a conversation
   // matches if its contact carries any selected tag), consistent with
@@ -131,12 +132,16 @@ export function ConversationList({
   useEffect(() => { deepLink.current = deepLinkId; }, [deepLinkId]);
   useEffect(() => {
     const run = ++generation.current;
+    const controller = new AbortController();
+    pageRequest.current?.abort();
+    pageRequest.current = controller;
     loadingPage.current = true;
     void (async () => {
-      const { items, next } = await readPage(null);
+      const { items, next } = await readPage(null, controller.signal);
       const id = deepLink.current;
       if (id && /^[a-f\d-]{36}$/i.test(id) && !items.some((item) => item.id === id)) {
-        const { data } = await createClient().from('conversations').select(CONVERSATION_SELECT).eq('id', id).maybeSingle();
+        const { data } = await createClient().from('conversations').select(CONVERSATION_SELECT).eq('id', id)
+          .abortSignal(controller.signal).maybeSingle();
         if (data) items.push(...normalizeConversations([data]));
       }
       if (generation.current !== run) return;
@@ -151,16 +156,21 @@ export function ConversationList({
       setLoading(false);
       setLoadingMore(false);
     });
-    return () => { generation.current++; };
+    return () => {
+      generation.current++;
+      pageRequest.current?.abort();
+    };
   }, [resyncToken]);
 
   const loadMore = async () => {
     if (loadingPage.current) return;
     const run = generation.current;
+    const controller = new AbortController();
+    pageRequest.current = controller;
     loadingPage.current = true;
     setLoadingMore(true);
     try {
-      const { items, next } = await readPage(cursor);
+      const { items, next } = await readPage(cursor, controller.signal);
       if (generation.current !== run) return;
       onConversationsLoadedRef.current(items, Boolean(cursor));
       setCursor(next);

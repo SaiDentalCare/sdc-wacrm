@@ -1,37 +1,24 @@
 "use client";
 
-import { useEffect, useRef, useCallback, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useAuth } from "@/hooks/use-auth";
 import { createClient } from "@/lib/supabase/client";
+import { subscribeInboxTable, type InboxRealtimeEvent } from "@/lib/inbox/realtime-channel";
 import type { Message, Conversation } from "@/types";
-import type { RealtimeChannel } from "@supabase/supabase-js";
-
-interface RealtimeEvent<T> {
-  eventType: "INSERT" | "UPDATE" | "DELETE";
-  new: T;
-  old: Partial<T>;
-}
 
 interface UseRealtimeOptions {
-  channelName: string;
-  onMessageEvent?: (event: RealtimeEvent<Message>) => void;
-  onConversationEvent?: (event: RealtimeEvent<Conversation>) => void;
+  onMessageEvent?: (event: InboxRealtimeEvent<Message>) => void;
+  onConversationEvent?: (event: InboxRealtimeEvent<Conversation>) => void;
   enabled?: boolean;
 }
 
-export function useRealtime({
-  channelName,
-  onMessageEvent,
-  onConversationEvent,
-  enabled = true,
-}: UseRealtimeOptions) {
-  const channelRef = useRef<RealtimeChannel | null>(null);
+export function useRealtime({ onMessageEvent, onConversationEvent, enabled = true }: UseRealtimeOptions) {
+  const { user, accountId } = useAuth();
+  const scope = user && accountId ? `${user.id}:${accountId}` : null;
   const [isConnected, setIsConnected] = useState(false);
+  const messages = Boolean(onMessageEvent);
+  const conversations = Boolean(onConversationEvent);
 
-  // Store latest callbacks in refs to avoid re-subscribing when the
-  // parent re-renders with fresh closures. Assigned inside an effect
-  // so the mutation doesn't happen during render (React 19's refs
-  // rule) — subscribers only read `.current` inside async Realtime
-  // callbacks, which always run after the render that updates it.
   const onMessageRef = useRef(onMessageEvent);
   const onConversationRef = useRef(onConversationEvent);
   useEffect(() => {
@@ -40,55 +27,25 @@ export function useRealtime({
   });
 
   useEffect(() => {
-    if (!enabled) return;
-
-    const supabase = createClient();
-
-    const channel = supabase
-      .channel(channelName)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "messages" },
-        (payload) => {
-          onMessageRef.current?.({
-            eventType: payload.eventType as RealtimeEvent<Message>["eventType"],
-            new: payload.new as Message,
-            old: payload.old as Partial<Message>,
-          });
-        }
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "conversations" },
-        (payload) => {
-          onConversationRef.current?.({
-            eventType: payload.eventType as RealtimeEvent<Conversation>["eventType"],
-            new: payload.new as Conversation,
-            old: payload.old as Partial<Conversation>,
-          });
-        }
-      )
-      .subscribe((status) => {
-        setIsConnected(status === "SUBSCRIBED");
-      });
-
-    channelRef.current = channel;
-
+    if (!enabled || !scope || (!messages && !conversations)) return;
+    const db = createClient();
+    let messageConnected = !messages;
+    let conversationConnected = !conversations;
+    const report = () => setIsConnected(messageConnected && conversationConnected);
+    const stopMessages = messages ? subscribeInboxTable(db, scope, "messages", {
+      change: event => onMessageRef.current?.(event),
+      connected: connected => { messageConnected = connected; report(); },
+    }) : undefined;
+    const stopConversations = conversations ? subscribeInboxTable(db, scope, "conversations", {
+      change: event => onConversationRef.current?.(event),
+      connected: connected => { conversationConnected = connected; report(); },
+    }) : undefined;
     return () => {
-      supabase.removeChannel(channel);
-      channelRef.current = null;
+      stopMessages?.();
+      stopConversations?.();
       setIsConnected(false);
     };
-  }, [channelName, enabled]);
+  }, [scope, messages, conversations, enabled]);
 
-  const unsubscribe = useCallback(() => {
-    if (channelRef.current) {
-      const supabase = createClient();
-      supabase.removeChannel(channelRef.current);
-      channelRef.current = null;
-      setIsConnected(false);
-    }
-  }, []);
-
-  return { isConnected, unsubscribe };
+  return { isConnected };
 }

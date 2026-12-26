@@ -7,6 +7,7 @@ import { useTranslations } from 'next-intl'
 import { createClient } from '@/lib/supabase/client'
 import { useAuth } from '@/hooks/use-auth'
 import { useRealtime } from '@/hooks/use-realtime'
+import { browserCanPoll, startVisiblePoll } from '@/lib/visible-poll'
 import { Button } from '@/components/ui/button'
 import { loadActivity } from '@/lib/dashboard/queries'
 import type { ActivityItem } from '@/lib/dashboard/types'
@@ -54,27 +55,35 @@ function DashboardPageInner() {
   const [activity, setActivity] = useState<ActivityItem[] | null>(null)
   const [activityLoading, setActivityLoading] = useState(true)
   const [now, setNow] = useState(() => Date.now())
-  const requestRef = useRef(0)
+  const requestRef = useRef<{ days: OverviewRange; controller: AbortController } | null>(null)
   const debounceRef = useRef<number | null>(null)
 
-  const refresh = useCallback((days: OverviewRange) => {
-    const request = ++requestRef.current
-    loadOverview(createClient(), days, browserTimeZone())
-      .then((data) => {
-        if (request !== requestRef.current) return
-        setOverview(data)
-        setFailed(false)
-        setNow(Date.now())
-      })
-      .catch((err) => {
-        if (request !== requestRef.current) return
-        console.error('[dashboard] overview failed:', err)
-        setFailed(true)
-      })
+  const refresh = useCallback(async (days: OverviewRange) => {
+    if (requestRef.current?.days === days) return
+    requestRef.current?.controller.abort()
+    const controller = new AbortController()
+    requestRef.current = { days, controller }
+    try {
+      const data = await loadOverview(createClient(), days, browserTimeZone(), controller.signal)
+      if (controller.signal.aborted) return
+      setOverview(data)
+      setFailed(false)
+      setNow(Date.now())
+    } catch (err) {
+      if (controller.signal.aborted) return
+      console.error('[dashboard] overview failed:', err)
+      setFailed(true)
+    } finally {
+      if (requestRef.current?.controller === controller) requestRef.current = null
+    }
   }, [])
 
   useEffect(() => {
-    refresh(range)
+    void refresh(range)
+    return () => {
+      requestRef.current?.controller.abort()
+      requestRef.current = null
+    }
   }, [range, refresh])
 
   useEffect(() => {
@@ -84,28 +93,20 @@ function DashboardPageInner() {
       .finally(() => setActivityLoading(false))
   }, [])
 
-  useEffect(() => {
-    const tick = window.setInterval(() => {
-      setNow(Date.now())
-      if (document.visibilityState === 'visible') refresh(range)
-    }, POLL_MS)
-    return () => window.clearInterval(tick)
-  }, [range, refresh])
-
-  useEffect(
-    () => () => {
-      if (debounceRef.current) window.clearTimeout(debounceRef.current)
-    },
-    [],
-  )
+  useEffect(() => startVisiblePoll(() => refresh(range), POLL_MS), [range, refresh])
+  useEffect(() => () => {
+    if (debounceRef.current) window.clearTimeout(debounceRef.current)
+  }, [range])
 
   const scheduleRefresh = useCallback(() => {
+    if (!browserCanPoll()) return
     if (debounceRef.current) window.clearTimeout(debounceRef.current)
-    debounceRef.current = window.setTimeout(() => refresh(range), REALTIME_DEBOUNCE_MS)
+    debounceRef.current = window.setTimeout(() => {
+      if (browserCanPoll()) void refresh(range)
+    }, REALTIME_DEBOUNCE_MS)
   }, [range, refresh])
 
   useRealtime({
-    channelName: 'dashboard-overview',
     onMessageEvent: scheduleRefresh,
     onConversationEvent: scheduleRefresh,
   })

@@ -6,7 +6,6 @@
 // the WhatsApp number messages are currently sent from.
 
 import { useEffect, useState } from "react";
-import { usePathname } from "next/navigation";
 import { FlaskConical } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -24,6 +23,8 @@ type ConfigView = {
   phone_info?: { display_phone_number?: string; verified_name?: string };
 };
 
+const PROBE_COOLDOWN_MS = 60_000;
+
 function toSender(body: ConfigView | null): Sender {
   if (!body) return { state: "unavailable" };
   if (body.connected) {
@@ -37,34 +38,41 @@ export function ManualTestingBanner() {
   const { view } = useKareOpsPolicy();
   const testing = view?.manual_testing;
   const [sender, setSender] = useState<Sender | null>(null);
-  // The shell outlives page changes: re-check on return to the tab, and on
-  // navigation until a sender is known, so a number saved in Settings shows
-  // without a reload.
-  const pathname = usePathname();
-  const [focusTick, setFocusTick] = useState(0);
-  useEffect(() => {
-    const onFocus = () => setFocusTick((n) => n + 1);
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, []);
-  const known = sender?.state === "valid";
-  const navKey = known ? "" : pathname;
-
   useEffect(() => {
     if (!testing?.enabled) return;
-    let cancelled = false;
-    // Credentials check only (GET /{phone_number_id}); registration, WABA
-    // subscription and webhook routing are shown in Settings → WhatsApp.
-    fetch("/api/whatsapp/config", { cache: "no-store" })
-      .then((res) => (res.ok ? (res.json() as Promise<ConfigView>) : null))
-      .catch(() => null)
-      .then((body) => {
-        if (!cancelled) setSender(toSender(body));
-      });
+    const controller = new AbortController();
+    let running = false;
+    let nextProbeAt = 0;
+    // This status endpoint can call Meta. Brief focus changes and navigation
+    // do not need another provider check.
+    async function probe() {
+      if (running || document.hidden || !navigator.onLine || Date.now() < nextProbeAt) return;
+      running = true;
+      nextProbeAt = Date.now() + PROBE_COOLDOWN_MS;
+      try {
+        const response = await fetch("/api/whatsapp/config", { cache: "no-store", signal: controller.signal });
+        if (response.status === 429) {
+          const hint = response.headers.get("Retry-After") ?? "";
+          const until = /^\d+$/.test(hint) ? Date.now() + Number(hint) * 1000 : Date.parse(hint);
+          if (Number.isFinite(until)) nextProbeAt = Math.max(nextProbeAt, until);
+        }
+        const body = response.ok ? await response.json() as ConfigView : null;
+        if (!controller.signal.aborted) setSender(toSender(body));
+      } catch {
+        if (!controller.signal.aborted) setSender(toSender(null));
+      } finally {
+        running = false;
+      }
+    }
+    window.addEventListener("focus", probe);
+    window.addEventListener("online", probe);
+    void probe();
     return () => {
-      cancelled = true;
+      controller.abort();
+      window.removeEventListener("focus", probe);
+      window.removeEventListener("online", probe);
     };
-  }, [testing?.enabled, navKey, focusTick]);
+  }, [testing?.enabled]);
 
   if (!testing?.enabled) {
     // Testing mode off: still say when the deployment keeps automated

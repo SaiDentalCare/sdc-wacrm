@@ -10,7 +10,7 @@ import { ShieldCheck } from "lucide-react";
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
-import { saveKareOpsPolicy, useKareOpsPolicy, type KareOpsPolicyView } from "@/hooks/use-kareops-policy";
+import { useKareOpsPolicy, type KareOpsPolicyView } from "@/hooks/use-kareops-policy";
 
 type Field = keyof KareOpsPolicyView["overrides"];
 
@@ -33,14 +33,14 @@ const ROWS: { field: Field; label: string; help: string }[] = [
 ];
 
 export function KareOpsPolicyPanel() {
-  const { view } = useKareOpsPolicy();
+  const { view, save } = useKareOpsPolicy();
   const [saving, setSaving] = useState<Field | null>(null);
 
-  if (!view) return null;
+  if (!view || !save) return null;
 
   const change = async (field: Field, value: boolean) => {
     setSaving(field);
-    const result = await saveKareOpsPolicy({ [field]: value });
+    const result = await save({ [field]: value });
     setSaving(null);
     if (result.ok) toast.success("Clinic policy updated");
     else toast.error(result.error);
