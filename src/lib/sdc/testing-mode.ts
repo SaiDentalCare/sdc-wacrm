@@ -57,7 +57,9 @@ function outboundRestriction(env: Record<string, string | undefined>): string | 
 }
 
 type Environment = Record<string, string | undefined>;
-export type HostedSendSource = 'inbox' | 'dental';
+/** `welcome` and `reminder` are Dental automation (SDC 9C/9D), each behind its own deployment switch. */
+export type HostedSendSource = 'inbox' | 'dental' | 'welcome' | 'reminder';
+const HOSTED_SOURCES: ReadonlySet<string> = new Set(['inbox', 'dental', 'welcome', 'reminder']);
 export type HostedAcceptanceMode = 'simulation' | 'meta_test_text' | 'live_business';
 export type HostedTestSender = { accountId: string; wabaId: string; phoneNumberId: string };
 export type HostedManualSender = HostedTestSender & {
@@ -65,6 +67,23 @@ export type HostedManualSender = HostedTestSender & {
   /** SDC 9B.1: `name:language` approved by the pre-submission Meta revalidation for this request only. */
   verifiedTemplate?: string;
 };
+const switchOn = (value: string | undefined) => String(value ?? '').trim().toLowerCase() === 'enabled';
+
+/**
+ * SDC 9C: SDC_WELCOME_AUTOMATION=enabled lets Dental's automated in-window welcome text use the hosted
+ * acceptance sender (any acceptance stage). Hosted development only; independent of every other switch.
+ */
+export function hostedWelcomeAutomation(env: Environment = process.env): boolean {
+  return Boolean(hostedAcceptanceMode(env)) && switchOn(env.SDC_WELCOME_AUTOMATION);
+}
+
+/**
+ * SDC 9D: SDC_REMINDER_AUTOMATION=enabled lets Dental's scheduled appointment reminders send allowlisted
+ * utility templates (or simulated templates in simulation). Hosted development only.
+ */
+export function hostedReminderAutomation(env: Environment = process.env): boolean {
+  return Boolean(hostedAcceptanceMode(env)) && switchOn(env.SDC_REMINDER_AUTOMATION);
+}
 export const ACCEPTANCE_SCENARIOS = {
   automation: 'KAREOPS_SIMULATE_AUTOMATION',
   internal_flow: 'KAREOPS_SIMULATE_INTERNAL_FLOWS',
@@ -94,6 +113,12 @@ function testSender(env: Environment): HostedTestSender | null {
   return { accountId, wabaId, phoneNumberId };
 }
 
+/** SDC 9B.2: the controlled live sender of this account, for read-only cost evidence; null otherwise. */
+export function liveBudgetSender(accountId: string, env: Environment = process.env): HostedTestSender | null {
+  const sender = hostedAcceptanceMode(env) === 'live_business' ? testSender(env) : null;
+  return sender && sender.accountId === accountId ? sender : null;
+}
+
 export function outboundAvailability(accountId: string, env: Environment = process.env) {
   const mode = manualTestingMode(env);
   const sandbox = isHostedDevelopment(env);
@@ -102,13 +127,18 @@ export function outboundAvailability(accountId: string, env: Environment = proce
   const reason = outboundRestriction(env)
     ?? (sandbox && sender?.accountId !== accountId ? 'This account is outside the hosted WhatsApp acceptance scope.' : null)
     ?? (mode.enabled && mode.recipients.size === 0 ? 'No approved WhatsApp test recipients are configured.' : null);
-  const utility = !reason && acceptanceMode === 'meta_test_text' && utilityTemplateDelivery(env).enabled;
+  const delivery = utilityTemplateDelivery(env);
+  const utility = !reason && delivery.enabled;
+  const templateSimulation = !reason && acceptanceMode === 'simulation' && env.KAREOPS_SIMULATE_TEMPLATES === 'true';
   return { deployment: env.SDC_ENV ?? null, enabled: !reason, reason, testSenderOnly: acceptanceMode === 'meta_test_text', acceptanceMode,
     simulatedWindowOpen: acceptanceMode === 'simulation' && env.KAREOPS_SIMULATION_WINDOW === 'open',
-    templateSimulation: !reason && acceptanceMode === 'simulation' && env.KAREOPS_SIMULATE_TEMPLATES === 'true',
-    // SDC 9B.1: staff-confirmed utility templates, unfunded Meta test sender stage only.
+    templateSimulation,
+    // SDC 9B.1/9B.2: staff-confirmed utility templates on the unfunded test sender, or budgeted on the live sender.
     utilityTemplates: utility,
-    utilityTemplateAllowlist: utility ? [...utilityTemplateDelivery(env).allowlist] : [],
+    liveUtilityTemplates: utility && delivery.live,
+    utilityTemplateAllowlist: utility ? [...delivery.allowlist] : [],
+    welcomeAutomation: !reason && hostedWelcomeAutomation(env),
+    reminderTemplates: !reason && hostedReminderAutomation(env) && (utility || templateSimulation),
     reactionSimulation: !reason && acceptanceMode === 'simulation' && env.KAREOPS_SIMULATE_REACTIONS === 'true',
     aiDraftSimulation: !reason && acceptanceMode === 'simulation' && env.KAREOPS_SIMULATE_AI_DRAFTS === 'true',
     scenarios: !reason && acceptanceMode === 'simulation'
@@ -127,26 +157,44 @@ export async function accountOutboundAvailability(db: SupabaseClient, accountId:
     if (availability.acceptanceMode !== 'live_business') return availability;
     const { readLiveSenderBudget } = await import('./sender-budget');
     const budget = await readLiveSenderBudget(sender.phoneNumberId, accountId);
-    if (budget && budget.waba_id === sender.wabaId && budget.enabled === true && Date.parse(budget.expires_at) > Date.now() &&
-        Array.isArray(budget.features) && budget.features.includes('manual_text') &&
-        budget.daily_used + budget.service_ceiling <= budget.daily_limit &&
-        budget.monthly_used + budget.service_ceiling <= budget.monthly_limit) {
-      return { ...availability, mediaEnabled: availability.mediaEnabled && budget.features.includes('manual_media'), budget };
+    const approved = Boolean(budget && budget.waba_id === sender.wabaId && budget.enabled === true &&
+      Date.parse(budget.expires_at) > Date.now() && Array.isArray(budget.features));
+    // A feature is ready only with its approval and room for one more submission at its ceiling (sdc_007).
+    const ready = (feature: string, ceiling: unknown) => approved && budget.features.includes(feature) &&
+      typeof ceiling === 'number' && ceiling > 0 &&
+      budget.daily_used + ceiling <= budget.daily_limit && budget.monthly_used + ceiling <= budget.monthly_limit;
+    if (ready('manual_text', budget?.service_ceiling)) {
+      return { ...availability, budget,
+        mediaEnabled: availability.mediaEnabled && ready('manual_media', budget.service_ceiling),
+        utilityTemplates: availability.utilityTemplates && ready('utility_template', budget.template_ceiling),
+        liveUtilityTemplates: availability.liveUtilityTemplates && ready('utility_template', budget.template_ceiling),
+        welcomeAutomation: availability.welcomeAutomation && ready('welcome', budget.service_ceiling),
+        reminderTemplates: availability.reminderTemplates && ready('reminder', budget.template_ceiling) };
     }
-    return { ...availability, enabled: false, mediaEnabled: false, reason: 'The live sender approval or daily/monthly budget is unavailable.', budget };
+    return { ...availability, enabled: false, mediaEnabled: false, utilityTemplates: false, liveUtilityTemplates: false,
+      welcomeAutomation: false, reminderTemplates: false, reason: 'The live sender approval or daily/monthly budget is unavailable.', budget };
   }
-  return { ...availability, enabled: false, mediaEnabled: false, reason: 'The approved Meta test sender is not configured for this account.' };
+  return { ...availability, enabled: false, mediaEnabled: false, utilityTemplates: false, liveUtilityTemplates: false,
+    welcomeAutomation: false, reminderTemplates: false, reason: 'The approved Meta test sender is not configured for this account.' };
 }
 
-/** Only the authenticated inbox and scoped Dental API may request a hosted test send. */
+/**
+ * Only the authenticated inbox and the scoped Dental API may request a hosted send. Dental automation
+ * (welcome text, reminder templates) is refused unless its own deployment switch is on.
+ */
 export function hostedSendContext(accountId: string, messageType: string, source?: HostedSendSource, env: Environment = process.env): HostedManualSender | null {
   if (!isHostedDevelopment(env)) return null;
   const availability = outboundAvailability(accountId, env);
   const sender = testSender(env);
-  if (!availability.enabled || !sender || (source !== 'inbox' && source !== 'dental')) {
+  if (!availability.enabled || !sender || !source || !HOSTED_SOURCES.has(source)) {
     throw new KareOpsPolicyError('testing_message_not_allowed', availability.reason ?? 'Hosted acceptance allows only manual requests from the inbox or Dental.');
   }
-  const supported = messageType === 'text' || (availability.utilityTemplates && messageType === 'template') || (source === 'inbox' && (
+  if ((source === 'welcome' && !availability.welcomeAutomation) || (source === 'reminder' && !availability.reminderTemplates)) {
+    throw new KareOpsPolicyError('testing_message_not_allowed', `Hosted ${source} automation is off on this deployment. Nothing was sent.`);
+  }
+  const supported = source === 'welcome' ? messageType === 'text'
+    : source === 'reminder' ? messageType === 'template'
+    : messageType === 'text' || (availability.utilityTemplates && messageType === 'template') || (source === 'inbox' && (
     (availability.mediaEnabled && HOSTED_MEDIA_TYPES.has(messageType)) ||
     (availability.templateSimulation && messageType === 'template') ||
     (availability.reactionSimulation && messageType === 'reaction')

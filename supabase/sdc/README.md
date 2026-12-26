@@ -23,6 +23,14 @@ Additive, idempotent SQL for the SDC integration branch. It lives outside
    See `docs/kareops-supabase-production.md`.
 6. `sdc_005_message_origin.sql` — `messages.sdc_origin`, which marks messages
    recorded from WhatsApp Business app echoes (Phase 3B). Nullable, no backfill.
+7. `sdc_006_sender_budget.sql` — the sender-wide live budget (Phase 8E).
+   Development project only, for the controlled live sender, after a backup and
+   approval. Not part of the production order.
+8. `sdc_007_template_budget.sql` — template, welcome and reminder budget
+   features, the template ceiling, release and settlement (Phases 9B.2, 9C and
+   9D). Development only, after `sdc_006`, under the same approval. Additive and
+   idempotent. Validate 7 and 8 first with
+   `SDC_TEST_PG_SOCKET=<private-disposable-socket> node --test supabase/sdc/sender-budget.test.mjs`.
 
 Re-run 2–6 (in order) after applying any new upstream migration, and after
 pulling a new version of this branch. Re-running also upgrades an older SDC

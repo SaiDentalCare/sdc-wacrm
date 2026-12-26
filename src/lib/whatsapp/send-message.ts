@@ -101,7 +101,7 @@ export interface SendMessageParams {
   templateParams?: string[];
   /** Structured template params (header/body/buttons). */
   templateMessageParams?: unknown;
-  /** SDC 9B.1: the synced content hash the caller confirmed (required from Dental). */
+  /** SDC 9B.1: the synced content hash the caller confirmed (required from Dental, including reminders). */
   templateContentHash?: string | null;
   /** Structured payload for `messageType === 'interactive'`. */
   interactivePayload?: InteractiveMessagePayload | null;
@@ -392,12 +392,13 @@ export async function sendMessageToConversation(
         throw new KareOpsPolicyError('testing_template_not_allowed', 'Select the exact approved template language for simulation.');
       }
     }
-    // SDC 9B.1: the unfunded test sender sends only allowlisted utility templates with valid values.
+    // SDC 9B.1/9B.2: the unfunded test sender and the controlled live sender send only allowlisted utility
+    // templates with valid values (the live sender also reserves its template budget at the chokepoint).
     let utilityVariables = -1;
-    if (hostedSender?.mode === 'meta_test_text' && messageType === 'template') {
+    if ((hostedSender?.mode === 'meta_test_text' || hostedSender?.mode === 'live_business') && messageType === 'template') {
       utilityVariables = assertAllowlistedUtilityTemplate(templateRow, templateLanguage);
       // Dental binds the synced content at confirmation; a later sync that changed it is refused.
-      if (templateRow) assertTemplateContentHash(templateRow, params.templateContentHash, params.hostedSource === 'dental');
+      if (templateRow) assertTemplateContentHash(templateRow, params.templateContentHash, params.hostedSource !== 'inbox');
       const structured = templateMessageParams && typeof templateMessageParams === 'object'
         ? templateMessageParams as { headerText?: unknown; buttonParams?: unknown } : {};
       assertUtilityTemplateParams(utilityVariables, templateBodyParams(templateParams, templateMessageParams), structured);

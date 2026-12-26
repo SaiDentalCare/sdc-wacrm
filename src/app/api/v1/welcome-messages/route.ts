@@ -23,6 +23,9 @@
 // Text: free text only; its only links may be one `<origin>/portal` and at
 // most one `<origin>/portal/book`, origin listed in KAREOPS_WELCOME_LINK_ORIGINS.
 //
+// Hosted development (SDC 9C): only with SDC_WELCOME_AUTOMATION=enabled, on the acceptance sender and
+// test recipients; controlled live reserves the `welcome` budget feature (service ceiling).
+//
 // Response (201): same shape as POST /api/v1/messages.
 // Refusals: 403 with `welcome_*`, consent, testing or free-only codes.
 // All refusals happen before Meta is contacted (nothing was sent). An
@@ -42,6 +45,7 @@ import {
 import { parseContactIdField } from '@/lib/sdc/public-send-guards';
 import { KareOpsPolicyError } from '@/lib/sdc/policy';
 import { WELCOME_MESSAGES, WELCOME_REFERENCE, assertWelcomeAllowed, welcomeTextAllowed } from '@/lib/sdc/welcome';
+import { isHostedDevelopment } from '@/lib/sdc/environment';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TRIGGER_ID = /^[A-Za-z0-9._:=+/-]{1,200}$/;
@@ -109,6 +113,8 @@ export async function POST(request: Request) {
         messageType: 'text',
         contentText: text,
         clientReference: idempotencyKey,
+        // SDC 9C: hosted development pins the acceptance sender; the `welcome` budget feature applies live.
+        ...(isHostedDevelopment(process.env) ? { hostedSource: 'welcome' as const } : {}),
       });
       return {
         message_id: result.messageId,

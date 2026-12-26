@@ -102,6 +102,7 @@ function canonical(value: unknown): unknown {
 export function hashSendRequest(body: Record<string, unknown>): string {
   return hashMaterial({
     ...(body.acceptance_mode ? { acceptance_mode: body.acceptance_mode } : {}),
+    ...(body.purpose ? { purpose: body.purpose } : {}),
     to: typeof body.to === 'string' ? body.to.replace(/\D/g, '') : null,
     type: typeof body.type === 'string' ? body.type : 'text',
     text: body.text ?? null,
@@ -405,6 +406,8 @@ export interface SentResult {
   conversation_id: string | null;
   contact_id: string | null;
   contact_created: boolean;
+  /** SDC 9B.2: controlled live sender only; replays read it from GET /api/v1/message-reservations/{key}. */
+  sender_budget?: import('./sender-budget').SenderBudgetView;
 }
 
 export type ReservedOutcome =

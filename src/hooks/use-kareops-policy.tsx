@@ -18,13 +18,18 @@ export interface KareOpsPolicyView {
     acceptanceMode?: 'simulation' | 'meta_test_text' | 'live_business' | null;
     simulatedWindowOpen?: boolean;
     templateSimulation?: boolean;
-    /** SDC 9B.1: allowlisted utility templates on the unfunded Meta test sender. */
+    /** SDC 9B.1/9B.2: allowlisted utility templates on the unfunded Meta test sender, or budgeted on the live sender. */
     utilityTemplates?: boolean;
+    liveUtilityTemplates?: boolean;
     utilityTemplateAllowlist?: string[];
+    /** SDC 9C/9D: Dental welcome and reminder automation readiness on this deployment. */
+    welcomeAutomation?: boolean;
+    reminderTemplates?: boolean;
     reactionSimulation?: boolean;
     aiDraftSimulation?: boolean;
     scenarios?: string[];
-    budget?: { daily_used: number; daily_limit: number; monthly_used: number; monthly_limit: number; unresolved: number } | null;
+    budget?: { daily_used: number; daily_limit: number; monthly_used: number; monthly_limit: number; unresolved: number;
+      service_ceiling?: number; template_ceiling?: number | null } | null;
   };
   effective: { marketing_enabled: boolean; outbound_media_enabled: boolean; external_ai_enabled: boolean };
   overrides: { marketing_enabled: boolean | null; outbound_media_enabled: boolean | null; external_ai_enabled: boolean | null };

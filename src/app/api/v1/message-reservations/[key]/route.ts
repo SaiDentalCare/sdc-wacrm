@@ -5,6 +5,7 @@
 // Reconciles first: a reservation left `sending` past its lease becomes
 // `unknown`, and an `unknown` one whose message is stored (linked by
 // messages.sdc_client_reference) becomes `sent`. Never sends anything.
+// SDC 9B.2: on the controlled live sender it adds `sender_budget` (state, feature, INR micros).
 //
 // Auth: API key with `messages:read`.
 // ============================================================
@@ -17,6 +18,8 @@ import {
   reconcileReservation,
   reservationView,
 } from '@/lib/sdc/idempotency';
+import { liveBudgetSender } from '@/lib/sdc/testing-mode';
+import { readSenderAttempt } from '@/lib/sdc/sender-budget';
 
 export async function GET(
   request: Request,
@@ -27,7 +30,11 @@ export async function GET(
     const key = parseIdempotencyKey(decodeURIComponent((await params).key));
     const reservation = key ? await loadReservation(ctx.supabase, ctx.accountId, key) : null;
     if (!reservation) return fail('not_found', 'No send with this Idempotency-Key', 404);
-    return ok(reservationView(await reconcileReservation(ctx.supabase, reservation)));
+    const view = reservationView(await reconcileReservation(ctx.supabase, reservation));
+    // SDC 9B.2: the controlled live sender's budget record for this key (reserved, released, settled…).
+    const sender = liveBudgetSender(ctx.accountId);
+    const budget = sender && key ? await readSenderAttempt(sender.phoneNumberId, ctx.accountId, key) : null;
+    return ok(budget ? { ...view, sender_budget: budget } : view);
   } catch (err) {
     return toApiErrorResponse(err);
   }

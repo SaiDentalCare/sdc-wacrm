@@ -20,6 +20,7 @@ import { KareOpsPolicyError } from '@/lib/sdc/policy'
 import { isHostedDevelopment } from '@/lib/sdc/environment'
 import { MEDIA_ROUTE_PREFIX, parseMediaUrl } from '@/lib/storage/media-ref'
 import { assertFreeOnlySend } from '@/lib/sdc/free-only'
+import { utilityTemplateDelivery } from '@/lib/sdc/utility-templates'
 
 const ti = getT('Validation.interactive')
 
@@ -492,6 +493,7 @@ async function postToMessagesEndpoint(
   // KareOps Connect: manual testing mode allowlist. Every send helper in
   // this file reaches Meta through here; a refusal throws before fetch.
   const hosted = isHostedDevelopment(process.env)
+  let budgetAttempt: string | null = null
   if (hosted) {
     const approved = hostedSendContext(sender?.accountId ?? '', String(body.type), sender?.source)
     assertTestRecipient(typeof body.to === 'string' && body.recipient === undefined ? body.to : '')
@@ -499,13 +501,15 @@ async function postToMessagesEndpoint(
         phoneNumberId !== approved.phoneNumberId || sender.phoneNumberId !== phoneNumberId) {
       throw new KareOpsPolicyError('testing_message_not_allowed', 'Hosted sending requires the approved Meta test sender. Nothing was sent.')
     }
-    // SDC 9B.1: a real template leaves only on the unfunded test sender, and only the exact template
-    // that the pre-submission Meta revalidation approved for this request.
+    // SDC 9B.1/9B.2: a real template leaves only on the unfunded test sender, or on the controlled live sender
+    // with its own switch and budget feature, and only the exact template that the pre-submission Meta
+    // revalidation approved for this request.
     if (body.type === 'template' && sender.mode !== 'simulation') {
       const template = body.template as { name?: unknown; language?: { code?: unknown } } | undefined
-      if (sender.mode !== 'meta_test_text' || !sender.verifiedTemplate ||
+      const stage = sender.mode === 'meta_test_text' || (sender.mode === 'live_business' && utilityTemplateDelivery(process.env).live)
+      if (!stage || !sender.verifiedTemplate ||
           sender.verifiedTemplate !== `${String(template?.name)}:${String(template?.language?.code)}`) {
-        throw new KareOpsPolicyError('template_not_allowed', 'This template was not revalidated with Meta for the test sender. Nothing was sent.')
+        throw new KareOpsPolicyError('template_not_allowed', 'This template was not revalidated with Meta for the approved sender. Nothing was sent.')
       }
     }
     if (sender.mode === 'simulation') {
@@ -522,8 +526,8 @@ async function postToMessagesEndpoint(
     if (sender.mode === 'live_business') {
       await verifyAcceptanceSender(approved, accessToken, 'LIVE')
       const { reserveLiveSender } = await import('@/lib/sdc/sender-budget')
-      const id = await reserveLiveSender(sender, String(body.type), String(body.to))
-      body.biz_opaque_callback_data = `sdc8e:${id}`
+      budgetAttempt = await reserveLiveSender(sender, String(body.type), String(body.to))
+      body.biz_opaque_callback_data = `sdc8e:${budgetAttempt}`
     } else {
       await verifySandboxSender(approved, accessToken)
     }
@@ -532,6 +536,7 @@ async function postToMessagesEndpoint(
     assertFreeOnlySend(body)
   }
   const url = `${META_API_BASE}/${phoneNumberId}/messages`
+  // A thrown fetch (timeout, network) is an unknown outcome: the budget hold stays.
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -541,6 +546,13 @@ async function postToMessagesEndpoint(
     body: JSON.stringify(body),
     ...(hosted ? { redirect: 'error', signal: AbortSignal.timeout(10_000) } : {}),
   })
+  if (budgetAttempt && sender) {
+    const messageId = response.ok
+      ? await response.clone().json().then((data: { messages?: { id?: unknown }[] }) => data.messages?.[0]?.id, () => null)
+      : null
+    const { recordLiveSubmission } = await import('@/lib/sdc/sender-budget')
+    await recordLiveSubmission(sender, budgetAttempt, { status: response.status, messageId: typeof messageId === 'string' ? messageId : null })
+  }
   if (!response.ok) {
     await throwMetaError(response, `Meta API error: ${response.status}`)
   }

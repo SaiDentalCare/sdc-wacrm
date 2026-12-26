@@ -8,8 +8,13 @@
 //
 // Effective only on hosted development with SDC_WHATSAPP_ACCEPTANCE=meta_test_text and every
 // existing acceptance gate (account, sender pinning, Billing Hub attestation, recipient allowlist).
-// Simulation keeps its own KAREOPS_SIMULATE_TEMPLATES path. Controlled live, production, funded
-// senders, marketing and authentication templates, automation and scheduled delivery stay refused.
+// Simulation keeps its own KAREOPS_SIMULATE_TEMPLATES path. Production, marketing and authentication
+// templates stay refused.
+//
+// SDC 9B.2: SDC_LIVE_UTILITY_TEMPLATES=enabled extends the same allowlist to the controlled live sender
+// (SDC_WHATSAPP_ACCEPTANCE=live_business). Each live template submission first reserves the sender's
+// operator-approved template ceiling (budget feature `utility_template`, or `reminder` for Dental
+// reminders; sdc_007); no approved template ceiling, feature or remaining cap refuses it before Meta.
 //
 // A template may be sent outside the 23-hour service window (free-form text still may not). Before
 // each submission the synced row is checked locally, then Meta is asked again for its current status,
@@ -48,6 +53,8 @@ const CONTENT_HASH = /^[a-f0-9]{64}$/;
 
 export interface UtilityTemplateDelivery {
   enabled: boolean;
+  /** SDC 9B.2: enabled on the controlled live sender (budgeted), not the unfunded test sender. */
+  live: boolean;
   allowlist: ReadonlySet<string>;
 }
 
@@ -61,18 +68,21 @@ export function utilityTemplateAllowlist(env: Environment = process.env): Readon
   return entries;
 }
 
-/** The deployment switch. Hosted development and the unfunded Meta test sender stage only. */
+const switchOn = (value: string | undefined) => String(value ?? '').trim().toLowerCase() === 'enabled';
+
+/** The deployment switches. Hosted development only: the unfunded Meta test sender, or the controlled live sender. */
 export function utilityTemplateDelivery(env: Environment = process.env): UtilityTemplateDelivery {
   const allowlist = utilityTemplateAllowlist(env);
-  const enabled = isHostedDevelopment(env) && env.SDC_WHATSAPP_ACCEPTANCE === 'meta_test_text' &&
-    String(env.SDC_UTILITY_TEMPLATES ?? '').trim().toLowerCase() === 'enabled' && allowlist.size > 0;
-  return { enabled, allowlist: enabled ? allowlist : new Set() };
+  const base = isHostedDevelopment(env) && switchOn(env.SDC_UTILITY_TEMPLATES) && allowlist.size > 0;
+  const live = base && env.SDC_WHATSAPP_ACCEPTANCE === 'live_business' && switchOn(env.SDC_LIVE_UTILITY_TEMPLATES);
+  const enabled = live || (base && env.SDC_WHATSAPP_ACCEPTANCE === 'meta_test_text');
+  return { enabled, live, allowlist: enabled ? allowlist : new Set() };
 }
 
 const refuse = (code: 'template_not_allowed' | 'template_changed' | 'template_params_invalid', message: string) =>
   new KareOpsPolicyError(code, message);
 
-const NOT_ALLOWED = 'Only allowlisted, approved utility templates in the exact language can be sent on the Meta test sender. Nothing was sent.';
+const NOT_ALLOWED = 'Only allowlisted, approved utility templates in the exact language can be sent on the approved sender. Nothing was sent.';
 const CHANGED = 'Meta reports a different status, category, language or content for this template. Sync templates and prepare the message again. Nothing was sent.';
 const PARAMS = `Fill in every template value: 1 to ${UTILITY_PARAM_MAX} characters, one line, no links and no clinical details. Nothing was sent.`;
 

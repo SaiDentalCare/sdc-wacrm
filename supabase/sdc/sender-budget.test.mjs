@@ -10,6 +10,7 @@ const exec = promisify(execFile)
 const socket = process.env.SDC_TEST_PG_SOCKET ?? ''
 const port = process.env.SDC_TEST_PG_PORT ?? '54219'
 const migration = fileURLToPath(new URL('./sdc_006_sender_budget.sql', import.meta.url))
+const templateMigration = fileURLToPath(new URL('./sdc_007_template_budget.sql', import.meta.url))
 const account = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const otherAccount = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
@@ -71,4 +72,50 @@ test('sender-wide budgets refuse unapproved, duplicate and concurrent over-cap s
   assert.equal(await reserve('902', 'test-key-kill-switch'), '')
   await sql(`update public.sdc_sender_budget_approvals set enabled=true,approved_at=now()-interval '2 days',expires_at=now()-interval '1 day' where phone_number_id='902'`)
   assert.equal(await reserve('902', 'test-key-expired'), '')
+})
+
+// Runs after the sdc_006 test above, on the same disposable server (node:test runs a file's tests in order).
+test('sdc_007: template ceilings, definite-refusal release, acceptance and operator settlement', { skip: !socket }, async () => {
+  await psql('-f', templateMigration)
+  await psql('-f', templateMigration) // idempotent re-run
+  await sql(`insert into public.sdc_sender_budget_approvals
+    (phone_number_id,waba_id,account_id,enabled,approval_ref,approved_by,rate_card_ref,expires_at,daily_micros,monthly_micros,service_ceiling_micros,template_ceiling_micros,features)
+    values ('911','101','${account}',true,'approved-synthetic','operator','synthetic-rates',now()+interval '1 day',3000000,5000000,100000,1150000,array['manual_text','utility_template','welcome','reminder']),
+      ('912','101','${account}',true,'approved-synthetic','operator','synthetic-rates',now()+interval '1 day',3000000,5000000,100000,null,array['manual_text','utility_template','reminder']);`)
+  await assert.rejects(sql(`update public.sdc_sender_budget_approvals set template_ceiling_micros=4000000 where phone_number_id='911'`), /sdc_sender_budget_template_ceiling/)
+  await assert.rejects(sql(`update public.sdc_sender_budget_approvals set features=array['broadcast'] where phone_number_id='911'`), /sdc_sender_budget_features/)
+  // No approved template ceiling: templates and reminders are refused; text keeps the service ceiling.
+  assert.equal(await reserve('912', 'tpl-no-ceiling', 'utility_template'), '')
+  assert.equal(await reserve('912', 'rem-no-ceiling', 'reminder'), '')
+  assert.ok(await reserve('912', 'text-service-ceiling', 'manual_text'))
+  // Concurrent template submissions never exceed the daily cap: two ceilings of 1.15 fit in 3.00.
+  const templates = (await Promise.all(Array.from({ length: 6 }, (_, index) => reserve('911', `tpl-${index}`, index % 2 ? 'reminder' : 'utility_template')))).filter(Boolean)
+  assert.equal(templates.length, 2)
+  assert.equal(await sql(`select daily_used,template_ceiling from public.sdc_sender_budget_usage('911','${account}')`), '2300000|1150000')
+  const welcome = await reserve('911', 'welcome-1', 'welcome')
+  assert.ok(welcome)
+  assert.equal(await sql(`select reserved_micros from public.sdc_sender_budget_attempts where id='${welcome}'`), '100000')
+  // A definite Meta refusal releases the hold once; never for another account or an accepted attempt.
+  const release = (id, scoped = account) => sql(`set role service_role; select public.sdc_release_sender_attempt('${id}','911','${scoped}')`).then((out) => out.split('\n').at(1))
+  assert.equal(await release(templates[0], otherAccount), 'f')
+  assert.equal(await release(templates[0]), 't')
+  assert.equal(await release(templates[0]), 'f')
+  assert.equal(await sql(`select daily_used from public.sdc_sender_budget_usage('911','${account}')`), '1250000')
+  assert.equal(await sql(`set role service_role; select public.sdc_accept_sender_attempt('${templates[1]}','911','${account}','wamid.tpl1')`).then((out) => out.split('\n').at(1)), 't')
+  assert.equal(await release(templates[1]), 'f', 'an accepted message is never released')
+  await sql(`set role service_role; select public.sdc_observe_sender_failure('${templates[1]}','911','${account}','wamid.tpl1')`)
+  assert.equal(await sql(`select failed_at is not null, reserved_micros from public.sdc_sender_budget_attempts where id='${templates[1]}'`), 't|1150000', 'a failure keeps the hold')
+  // An unknown outcome (no acceptance) older than an hour is never released automatically.
+  const stale = await reserve('911', 'tpl-unknown', 'utility_template')
+  await sql(`update public.sdc_sender_budget_attempts set reserved_at=now()-interval '2 hours' where id='${stale}'`)
+  assert.equal(await release(stale), 'f')
+  // Settlement: operator only, once, never above the hold.
+  await assert.rejects(sql(`set role service_role; select public.sdc_settle_sender_attempt('${templates[1]}',920000,'meta-invoice-2026-12')`), /permission denied/)
+  assert.equal(await sql(`select public.sdc_settle_sender_attempt('${templates[1]}',2000000,'meta-invoice-2026-12')`), 'f')
+  assert.equal(await sql(`select public.sdc_settle_sender_attempt('${templates[1]}',920000,'short')`), 'f')
+  assert.equal(await sql(`select public.sdc_settle_sender_attempt('${templates[1]}',920000,'meta-invoice-2026-12')`), 't')
+  assert.equal(await sql(`select public.sdc_settle_sender_attempt('${templates[1]}',900000,'meta-invoice-2026-12')`), 'f')
+  assert.equal(await sql(`select public.sdc_settle_sender_attempt('${templates[0]}',0,'meta-invoice-2026-12')`), 'f', 'a released hold is never settled')
+  assert.equal(await sql(`select daily_used,unresolved from public.sdc_sender_budget_usage('911','${account}')`), '2170000|2')
+  await assert.rejects(sql(`set role anon; select public.sdc_accept_sender_attempt('${welcome}','911','${account}','wamid.x')`), /permission denied/)
 })

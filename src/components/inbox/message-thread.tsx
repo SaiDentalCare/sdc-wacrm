@@ -1379,7 +1379,9 @@ export function MessageThread({
         onOpenChange={setTemplateModalOpen}
         onSelect={handleSendTemplate}
         filter={templateFilter}
-        notice={utilityTemplates ? 'Meta test sender · allowlisted utility templates only. Sent outside the 24-hour window if needed; Meta is checked again before sending.' : undefined}
+        notice={utilityTemplates ? (outbound?.liveUtilityTemplates
+          ? `Controlled live sender · allowlisted utility templates only. Each send reserves up to ${typeof outbound.budget?.template_ceiling === 'number' ? (outbound.budget.template_ceiling / 1_000_000).toLocaleString('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 6 }) : 'the approved template ceiling'} from the sender budget; Meta is checked again before sending.`
+          : 'Meta test sender · allowlisted utility templates only. Sent outside the 24-hour window if needed; Meta is checked again before sending.') : undefined}
       />
 
       {/* Full-size viewer for the thread's images/videos. Renders nothing

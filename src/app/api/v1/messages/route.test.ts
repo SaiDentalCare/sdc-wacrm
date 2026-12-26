@@ -110,6 +110,30 @@ describe('POST /api/v1/messages', () => {
     expect((await POST(template())).status).toBe(403);
     expect(mocks.sendMessageToConversation).not.toHaveBeenCalled();
   });
+  it('SDC 9D: accepts purpose "reminder" only as a hosted template behind its own switch and key format', async () => {
+    mocks.accountId = '11111111-2222-4333-8444-555555555555';
+    const reminder = (body: Record<string, unknown> = {}, key?: string) => new Request('https://x.test/api/v1/messages', {
+      method: 'POST', headers: key ? { 'Idempotency-Key': key } : {},
+      body: JSON.stringify({ to: '+14155550123', type: 'template', purpose: 'reminder', contact_id: mocks.accountId,
+        template: { name: 'appointment_update', language: 'en_US', params: ['Asha'] }, ...body }),
+    });
+    const code = async (response: Response) => [response.status, (await response.json()).error.code];
+    // Not hosted development: refused outright, whatever else is configured.
+    expect(await code(await POST(reminder()))).toEqual([403, 'testing_message_not_allowed']);
+    expect(await code(await POST(reminder({ purpose: 'campaign' })))).toEqual([400, 'bad_request']);
+    for (const [name, value] of Object.entries({
+      SDC_ENV: 'development', NODE_ENV: 'production', SDC_MESSAGING_ENABLED: 'true',
+      SDC_WHATSAPP_ACCEPTANCE: 'meta_test_text', KAREOPS_TEST_NO_FUNDING_VERIFIED: 'true', KAREOPS_TEST_ACCOUNT_ID: mocks.accountId,
+      KAREOPS_TEST_WABA_ID: '123', KAREOPS_TEST_PHONE_NUMBER_ID: '456', KAREOPS_TEST_RECIPIENTS: '+14155550123',
+      SDC_UTILITY_TEMPLATES: 'enabled', SDC_UTILITY_TEMPLATE_ALLOWLIST: 'appointment_update:en_US',
+    })) vi.stubEnv(name, value);
+    expect(await code(await POST(reminder({ type: 'text', text: 'Hi' })))).toEqual([403, 'testing_message_not_allowed']);
+    // The switch is off: the free-only gate stays closed for reminders even though manual templates pass it.
+    expect(await code(await POST(reminder({}, 'sdcr:000000000000000000000001:000000000000000000000002')))).toEqual([403, 'paid_message_blocked']);
+    vi.stubEnv('SDC_REMINDER_AUTOMATION', 'enabled');
+    expect(await code(await POST(reminder({}, 'sdc:000000000000000000000001:000000000000000000000002')))).toEqual([400, 'bad_request']);
+    expect(mocks.sendMessageToConversation).not.toHaveBeenCalled();
+  });
   it('dispatches conversation.created when the API opens a new conversation', async () => {
     mocks.resolveConversationByPhone.mockResolvedValue({
       conversationId: 'cv1',

@@ -43,7 +43,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { KareOpsPolicyError } from './policy';
 import { parseConsentKeyword } from './consent';
-import { automatedMessagingEnabled } from './testing-mode';
+import { automatedMessagingEnabled, hostedWelcomeAutomation } from './testing-mode';
+import { isHostedDevelopment } from './environment';
 
 export const WELCOME_REFERENCE = /^sdcw:[a-f0-9]{24}:[a-f0-9]{24}$/;
 export const WELCOME_REFERENCE_PREFIX = 'sdcw:';
@@ -92,6 +93,9 @@ export function welcomeRefusal(code: WelcomeRefusalCode): KareOpsPolicyError {
 }
 
 export function welcomeAutomationEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  // SDC 9C: on hosted development the global lock is always off; the dedicated hosted switch
+  // (SDC_WELCOME_AUTOMATION) admits only the acceptance sender, which the send core pins.
+  if (isHostedDevelopment(env)) return hostedWelcomeAutomation(env);
   return automatedMessagingEnabled(env)
     && String(env.KAREOPS_WELCOME_AUTOMATION ?? '').trim().toLowerCase() === 'enabled';
 }

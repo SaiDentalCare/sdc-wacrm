@@ -640,7 +640,12 @@ export function WhatsAppConfig() {
                 ? (outbound.templateSimulation ? 'simulated only, no Meta delivery' : 'off')
                 : outbound.acceptanceMode === 'meta_test_text'
                   ? (outbound.utilityTemplates ? `utility templates delivered by the Meta test sender (${outbound.utilityTemplateAllowlist?.length ?? 0} allowlisted)` : 'off')
-                  : 'not available in controlled live'}</p>
+                  : (outbound.utilityTemplates
+                    ? `utility templates on the controlled live sender, up to ${typeof budget?.template_ceiling === 'number' ? inr(budget.template_ceiling) : 'the approved template ceiling'} reserved per send (${outbound.utilityTemplateAllowlist?.length ?? 0} allowlisted)`
+                    : 'off in controlled live')}</p>
+            )}
+            {!outbound.reason && outbound.acceptanceMode && (
+              <p className="mt-1">Dental automation · welcome {outbound.welcomeAutomation ? 'ready' : 'off'} · appointment reminders {outbound.reminderTemplates ? 'ready' : 'off'}</p>
             )}
             {budget && (
               <p className="mt-1">Daily held or charged {inr(budget.daily_used)} of {inr(budget.daily_limit)} · Monthly {inr(budget.monthly_used)} of {inr(budget.monthly_limit)} · Unresolved attempts {budget.unresolved}</p>

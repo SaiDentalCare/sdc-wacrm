@@ -194,6 +194,35 @@ staff confirmed the message; a different current hash is refused. Refusals
 are 403 and nothing is sent: `template_not_allowed`, `template_changed` or
 `template_params_invalid`.
 
+KareOps Connect (SDC Phase 9B.2, default off): on the controlled live sender
+(`SDC_WHATSAPP_ACCEPTANCE=live_business`) the same rules apply when
+`SDC_LIVE_UTILITY_TEMPLATES=enabled` is also set, with
+`acceptance_mode: "live_business"`. Before submission each send reserves the
+approval row's `template_ceiling_micros` from the sender-wide budget
+(`utility_template` feature, `sdc_007`). No ceiling, no room or a disabled
+feature is refused before any Meta call. A definite Meta 4xx (not 408)
+releases the hold, and an unknown outcome keeps it. A 2xx answer for a live
+send adds `sender_budget` to the response:
+`{ state, feature, currency: "INR", reserved_micros, settled_micros, rate_card_ref }`,
+where `state` is `reserved | accepted | delivered | failed | released | settled`.
+`GET /api/v1/message-reservations/{key}` adds the same object.
+
+`purpose: "reminder"` (SDC Phase 9D) is accepted only for a template, only
+in hosted development with `SDC_REMINDER_AUTOMATION=enabled` and only with an
+`Idempotency-Key` of the form `sdcr:<24 hex>:<24 hex>`. Otherwise the request
+is refused, and nothing is sent: `400` for a bad key, `403` otherwise (`testing_message_not_allowed` or `paid_message_blocked`). It uses the `reminder`
+budget feature at the template ceiling, and in simulation it needs no utility
+template switch. Any other `purpose` value is `400`.
+
+`GET /api/v1/whatsapp/health?acceptance=1` (scope `messages:send`) reports
+`hosted_test_send`, `acceptance_mode`, `utility_templates`,
+`live_utility_templates`, `welcome_automation` and `reminder_templates`. Each
+flag is true only when its switch and, on the live sender, its budget feature
+and ceiling are ready. For the live sender it also reports
+`sender_budget { currency, service_ceiling_micros, template_ceiling_micros,
+daily_remaining_micros, monthly_remaining_micros, unresolved, expires_at }`,
+otherwise null.
+
 KareOps Connect (SDC Phase 4B): when a send that carries an
 `Idempotency-Key` is refused by Meta with a 4xx, the `meta_error` body also
 carries Meta's identifiers, never more of Meta's text than `message`
@@ -695,6 +724,12 @@ key passes. No new table or migration.
 Then the shared send core applies opt-out, the manual-testing allowlist and
 the free 23-hour window. Response and replay rules are those of
 `POST /api/v1/messages` (`502 outcome_unknown` is never retried).
+
+SDC Phase 9C: in hosted development the welcome is sent through the acceptance
+sender only when `SDC_WELCOME_AUTOMATION=enabled` (default off). Otherwise it
+is refused `403` and nothing is sent. Text only. On the live sender it
+reserves the service ceiling under the `welcome` budget feature. The 6B.4
+switches keep governing every other profile.
 
 ### `sdc.message.status_updated` (Phase 5)
 

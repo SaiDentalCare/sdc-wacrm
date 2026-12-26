@@ -145,6 +145,22 @@ describe('POST /api/v1/welcome-messages', () => {
     expect(new KareOpsPolicyError('service_window_closed', 'x').status).toBe(403);
   });
 
+  it('SDC 9C: hosted development sends through the acceptance sender as a welcome (its own switch and budget feature)', async () => {
+    vi.stubEnv('SDC_ENV', 'development');
+    vi.stubEnv('NODE_ENV', 'production');
+    try {
+      expect((await POST(req())).status).toBe(201);
+      expect(mocks.sendMessageToConversation.mock.calls[0][2]).toMatchObject({ messageType: 'text', hostedSource: 'welcome', clientReference: KEY });
+      // A refusal from the hosted send context (switch off) is definite: recorded failed, nothing sent.
+      mocks.sendMessageToConversation.mockRejectedValueOnce(new SendMessageError('testing_message_not_allowed', 'Hosted welcome automation is off on this deployment. Nothing was sent.', 403));
+      const res = await POST(req());
+      expect(res.status).toBe(403);
+      expect(mocks.settled.at(-1)).toMatchObject({ status: 'failed', code: 'testing_message_not_allowed' });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('an ambiguous Meta outcome is unknown and never retried', async () => {
     mocks.sendMessageToConversation.mockRejectedValueOnce(new SendMessageError('meta_error', 'timeout', 502, { cause: new Error('timeout') }));
     const res = await POST(req());

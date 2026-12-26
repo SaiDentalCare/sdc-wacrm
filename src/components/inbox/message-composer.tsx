@@ -580,7 +580,7 @@ export function MessageComposer({
     <div className="border-t border-border bg-card p-3">
       {acceptanceMode && <p role="status" className="mb-2 text-xs text-muted-foreground">{
         acceptanceMode === 'simulation' ? 'Simulation · no external delivery.' :
-          acceptanceMode === 'live_business' ? 'Live acceptance · sender budget enforced · templates not available.' :
+          acceptanceMode === 'live_business' ? (templatesEnabled ? 'Live acceptance · sender budget enforced · text and allowlisted utility templates (template ceiling reserved per send).' : 'Live acceptance · sender budget enforced · templates not available.') :
             templatesEnabled ? 'Hosted acceptance · Meta test sender · text and allowlisted utility templates.' : 'Hosted acceptance · Meta test sender · text only.'
       }</p>}
       {replyTo && (
@@ -595,7 +595,7 @@ export function MessageComposer({
       {sessionExpired && (
         <div className="mb-2 flex items-center justify-between rounded-lg bg-amber-500/10 px-3 py-2">
           <p className="text-xs text-amber-400">
-            {serviceWindowOnly ? `A recent inbound WhatsApp message is required for text. The 23-hour safety window is closed or unverified.${templatesEnabled && acceptanceMode === 'meta_test_text' ? ' An allowlisted utility template can still be sent on the Meta test sender.' : ''}` : t("sessionExpiredHint")}
+            {serviceWindowOnly ? `A recent inbound WhatsApp message is required for text. The 23-hour safety window is closed or unverified.${templatesEnabled && acceptanceMode === 'meta_test_text' ? ' An allowlisted utility template can still be sent on the Meta test sender.' : templatesEnabled && acceptanceMode === 'live_business' ? ' An allowlisted utility template can still be sent on the live sender within its budget.' : ''}` : t("sessionExpiredHint")}
           </p>
           {templatesEnabled && (
           <Button
