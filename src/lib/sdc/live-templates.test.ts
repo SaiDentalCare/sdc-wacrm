@@ -122,6 +122,10 @@ describe('9B.2 switches', () => {
     expect(senderBudgetFeature('inbox', 'template')).toBe('utility_template');
     expect(senderBudgetFeature('welcome', 'text')).toBe('welcome');
     expect(senderBudgetFeature('reminder', 'template')).toBe('reminder');
+    // SDC 9E/9F (sdc_009): workflows and Flow messages never draw on a manual feature.
+    expect(senderBudgetFeature('workflow', 'text')).toBe('automation');
+    expect(senderBudgetFeature('workflow', 'template')).toBe('automation_template');
+    expect(senderBudgetFeature('flow', 'interactive')).toBe('meta_flow');
   });
 });
 

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getCurrentAccount, requireRole, toErrorResponse } from '@/lib/auth/account'
+import { cancelActiveRuns, workflowRuntimeEnabled } from '@/lib/sdc/workflows/runtime'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import {
   loadStepsTree,
@@ -146,6 +147,11 @@ export async function PATCH(
   if (Array.isArray(body.steps)) {
     const err = await replaceSteps(id, body.steps as BuilderStepInput[])
     if (err) return NextResponse.json({ error: err }, { status: 500 })
+  }
+
+  // KareOps Connect (SDC 9E): disabling a published workflow cancels its queued and waiting runs.
+  if (update.is_active === false && existing.is_active && workflowRuntimeEnabled()) {
+    await cancelActiveRuns(admin, { accountId, automationId: id }, 'workflow_disabled').catch(() => 0)
   }
 
   return NextResponse.json({ ok: true })

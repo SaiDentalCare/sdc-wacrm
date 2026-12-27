@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { automationSuspended } from '@/lib/sdc/testing-mode'
+import { drainRuns, workflowRuntimeEnabled } from '@/lib/sdc/workflows/runtime'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import {
   claimPendingExecution,
@@ -36,8 +37,13 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
+  // KareOps Connect (SDC 9E): published workflows are drained here too (bounded), when their switch is on.
+  const workflows = workflowRuntimeEnabled()
+    ? await drainRuns(supabaseAdmin(), { limit: 25, deadline: Date.now() + 20_000 }).catch(() => null)
+    : null
+
   // KareOps Connect: automated messaging off (lock or testing mode) leaves due work untouched.
-  if (automationSuspended('automation_cron')) return NextResponse.json({ suspended: 'automated_messaging_off' })
+  if (automationSuspended('automation_cron')) return NextResponse.json({ suspended: 'automated_messaging_off', ...(workflows ? { workflows } : {}) })
 
   // Close out wait_for_reply runs whose 24h reply window lapsed. The
   // webhook already refuses to resume them; this just settles their

@@ -1,0 +1,104 @@
+{
+  "version": "6.3",
+  "data_api_version": "3.0",
+  "routing_model": {
+    "APPOINTMENT": ["SLOT"],
+    "SLOT": ["DETAILS"],
+    "DETAILS": []
+  },
+  "screens": [
+    {
+      "id": "APPOINTMENT",
+      "title": "Request an appointment",
+      "data": {
+        "clinic_name": { "type": "string", "__example__": "Sai Dental Care" },
+        "dates": {
+          "type": "array",
+          "items": { "type": "object", "properties": { "id": { "type": "string" }, "title": { "type": "string" } } },
+          "__example__": [{ "id": "2027-01-04", "title": "Mon, 4 Jan" }]
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "appointment_form",
+            "children": [
+              { "type": "TextBody", "text": "Choose a day for your visit to ${data.clinic_name}. The clinic confirms every request." },
+              { "type": "Dropdown", "label": "Date", "name": "date", "required": true, "data-source": "${data.dates}" },
+              {
+                "type": "Footer",
+                "label": "Next",
+                "on-click-action": { "name": "data_exchange", "payload": { "date": "${form.date}" } }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "SLOT",
+      "title": "Choose a time",
+      "data": {
+        "date": { "type": "string", "__example__": "2027-01-04" },
+        "date_label": { "type": "string", "__example__": "Mon, 4 Jan" },
+        "slots": {
+          "type": "array",
+          "items": { "type": "object", "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "description": { "type": "string" } } },
+          "__example__": [{ "id": "0123456789abcdef01234567_1798949400", "title": "10:00 am", "description": "Dr. Example" }]
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "slot_form",
+            "children": [
+              { "type": "TextBody", "text": "Open times on ${data.date_label}" },
+              { "type": "RadioButtonsGroup", "label": "Time", "name": "slot", "required": true, "data-source": "${data.slots}" },
+              {
+                "type": "Footer",
+                "label": "Next",
+                "on-click-action": { "name": "data_exchange", "payload": { "date": "${data.date}", "slot": "${form.slot}" } }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "DETAILS",
+      "title": "Your details",
+      "terminal": true,
+      "data": {
+        "date": { "type": "string", "__example__": "2027-01-04" },
+        "slot": { "type": "string", "__example__": "0123456789abcdef01234567_1798949400" },
+        "summary": { "type": "string", "__example__": "Mon, 4 Jan · 10:00 am · Dr. Example" }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "details_form",
+            "children": [
+              { "type": "TextBody", "text": "${data.summary}" },
+              { "type": "TextInput", "label": "Your name", "name": "full_name", "input-type": "text", "required": true },
+              { "type": "OptIn", "label": "The clinic may contact me on WhatsApp about this request.", "name": "consent", "required": true },
+              {
+                "type": "Footer",
+                "label": "Send request",
+                "on-click-action": {
+                  "name": "data_exchange",
+                  "payload": { "date": "${data.date}", "slot": "${data.slot}", "full_name": "${form.full_name}", "consent": "${form.consent}" }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -33,6 +33,7 @@ import {
   ArrowUp,
   MousePointerClick,
   List,
+  ClipboardList,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -72,6 +73,7 @@ import {
   type StepPath,
 } from "@/lib/automations/builder-tree"
 import { cn } from "@/lib/utils"
+import { SdcWorkflowSheet, useSdcDeployment } from "@/components/sdc/workflow-panel"
 import {
   Select,
   SelectContent,
@@ -134,6 +136,7 @@ const STEP_META: Record<AutomationStepType, StepMeta> = {
   condition: { label: "condition", icon: GitBranch, border: "border-l-amber-500" },
   send_webhook: { label: "send_webhook", icon: Webhook, border: "border-l-primary" },
   close_conversation: { label: "close_conversation", icon: CircleSlash, border: "border-l-primary" },
+  send_flow: { label: "send_flow", icon: ClipboardList, border: "border-l-primary" },
 }
 
 const ADDABLE_STEPS: AutomationStepType[] = [
@@ -151,6 +154,18 @@ const ADDABLE_STEPS: AutomationStepType[] = [
   "send_webhook",
   "close_conversation",
 ]
+
+// KareOps Connect (SDC 9E/9F): offered only on an SDC deployment, where the
+// published-workflow runtime executes them. Upstream engines never see them.
+const SDC_STEPS: AutomationStepType[] = ["send_flow"]
+const SDC_TRIGGERS: AutomationTriggerType[] = ["dental_event"]
+const DENTAL_EVENT_OPTIONS: { value: string; label: string }[] = [
+  { value: "appointment.booked", label: "Appointment booked" },
+  { value: "appointment.rescheduled", label: "Appointment rescheduled" },
+  { value: "appointment.cancelled", label: "Appointment cancelled" },
+  { value: "appointment.completed", label: "Appointment completed" },
+]
+
 
 const TRIGGER_OPTIONS: { value: AutomationTriggerType }[] = [
   { value: "new_message_received" },
@@ -217,6 +232,8 @@ function blankConfig(type: AutomationStepType): Record<string, unknown> {
       return { url: "", headers: {}, body_template: "" }
     case "close_conversation":
       return {}
+    case "send_flow":
+      return { flow_kind: "appointment_request" }
     default:
       return {}
   }
@@ -656,6 +673,7 @@ export function AutomationBuilder({ initial }: { initial: BuilderInitial }) {
   const router = useRouter()
   const t = useTranslations("Automations.builder")
   const isEditing = !!initial.id
+  const sdc = useSdcDeployment()
   const [state, setState] = useState<BuilderInitial>(initial)
   const [saving, setSaving] = useState(false)
   const [expandedId, setExpandedId] = useState<string | null>(null)
@@ -767,6 +785,7 @@ export function AutomationBuilder({ initial }: { initial: BuilderInitial }) {
             aria-label={t("activeAria")}
           />
         </div>
+        {sdc && initial.id ? <SdcWorkflowSheet automationId={initial.id} /> : null}
         <Button
           onClick={save}
           disabled={saving}
@@ -825,6 +844,10 @@ function TriggerCard({
   t: ReturnType<typeof useTranslations>
 }) {
   const [open, setOpen] = useState(false)
+  const sdc = useSdcDeployment()
+  const triggerOptions = sdc || SDC_TRIGGERS.includes(type)
+    ? [...TRIGGER_OPTIONS, ...SDC_TRIGGERS.map((value) => ({ value }))]
+    : TRIGGER_OPTIONS
   return (
     // Card width: full on mobile, fixed 320px on sm+. The canvas wrapper
     // (max-w-2xl + px-4) keeps this tidy on tablet/desktop.
@@ -859,7 +882,7 @@ function TriggerCard({
                 onChange={(e) => onTypeChange(e.target.value as AutomationTriggerType)}
                 className="w-full rounded-md border border-border bg-muted px-2 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
               >
-                {TRIGGER_OPTIONS.map((o) => (
+                {triggerOptions.map((o) => (
                   <option key={o.value} value={o.value}>
                     {t(`triggers.${o.value}.label`)}
                   </option>
@@ -891,6 +914,9 @@ function TriggerCard({
                 />
               </div>
             )}
+            {type === "dental_event" && (
+              <DentalEventConfig config={config} onChange={onConfigChange} />
+            )}
             {type === "time_based" && (
               <div>
                 <label className="mb-1 block text-xs font-medium text-muted-foreground">
@@ -911,6 +937,51 @@ function TriggerCard({
             )}
           </div>
         )}
+      </div>
+    </div>
+  )
+}
+
+function DentalEventConfig({
+  config,
+  onChange,
+}: {
+  config: Record<string, unknown>
+  onChange: (c: Record<string, unknown>) => void
+}) {
+  const event = typeof config.event === "string" ? config.event : ""
+  const delay = typeof config.delay_minutes === "number" ? config.delay_minutes : 0
+  return (
+    <div className="space-y-3">
+      <div>
+        <label className="mb-1 block text-xs font-medium text-muted-foreground">Dental event</label>
+        <select
+          value={event}
+          onChange={(e) => onChange({ ...config, event: e.target.value, delay_minutes: delay })}
+          className="w-full rounded-md border border-border bg-muted px-2 py-1.5 text-sm text-foreground focus:border-primary focus:outline-none"
+        >
+          <option value="">Choose an event</option>
+          {DENTAL_EVENT_OPTIONS.map((o) => (
+            <option key={o.value} value={o.value}>{o.label}</option>
+          ))}
+        </select>
+      </div>
+      <div>
+        <label className="mb-1 block text-xs font-medium text-muted-foreground">Delay (minutes, up to 14 days)</label>
+        <Input
+          type="number"
+          min={0}
+          max={20160}
+          value={delay}
+          onChange={(e) => {
+            const n = Math.max(0, Math.min(20160, Math.floor(Number(e.target.value) || 0)))
+            onChange({ ...config, event, delay_minutes: n })
+          }}
+          className="bg-muted text-foreground"
+        />
+        <p className="mt-1 text-[11px] text-muted-foreground">
+          Runs only for contacts linked to a Dental patient. Appointment reminders stay with the built-in reminder automation.
+        </p>
       </div>
     </div>
   )
@@ -1277,6 +1348,7 @@ function BranchColumn({
 
 function AddButton({ onPick }: { onPick: (t: AutomationStepType) => void }) {
   const t = useTranslations("Automations.builder")
+  const steps = useSdcDeployment() ? [...ADDABLE_STEPS, ...SDC_STEPS] : ADDABLE_STEPS
   return (
     <div className="relative flex flex-col items-center">
       <div className="h-4 w-[2px] bg-border" aria-hidden />
@@ -1291,7 +1363,7 @@ function AddButton({ onPick }: { onPick: (t: AutomationStepType) => void }) {
           align="start"
           className="max-h-80 min-w-56 overflow-y-auto border-border bg-popover"
         >
-          {ADDABLE_STEPS.map((tp) => {
+          {steps.map((tp) => {
             const Icon = STEP_META[tp].icon
             return (
               <DropdownMenuItem key={tp} onClick={() => onPick(tp)}>
@@ -1588,6 +1660,12 @@ function StepEditor({
       return (
         <p className="text-xs text-muted-foreground">
           {t("config.closeConversationHint", { defaultValue: "Sets the conversation status to \"closed\". No configuration needed." })}
+        </p>
+      )
+    case "send_flow":
+      return (
+        <p className="text-xs text-muted-foreground">
+          Sends the published WhatsApp appointment request form inside the 24-hour service window. Requests always wait for clinic approval.
         </p>
       )
     default:

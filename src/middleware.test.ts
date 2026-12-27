@@ -67,6 +67,9 @@ it.each([['development', 'dev-connect.saidentalcare.in'], ['production', 'connec
   expect((await send('/api/whatsapp/webhook', 'POST')).status).toBe(200);
   expect((await send('/api/v1/messages', 'POST')).status).toBe(200);
   expect((await send('/api/whatsapp/webhook/other', 'POST')).status).toBe(403);
+  expect((await send('/api/sdc/meta-flows/endpoint', 'POST')).status).toBe(200);
+  expect((await send('/api/sdc/meta-flows/endpoint/other', 'POST')).status).toBe(403);
+  expect((await send('/api/sdc/meta-flows/send', 'POST')).status).toBe(403);
   mockUser = { id: 'tester' };
   expect((await send('/inbox', 'GET', { 'x-real-ip': '192.0.2.9' })).status).toBe(200);
 });

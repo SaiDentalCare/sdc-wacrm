@@ -3,12 +3,15 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { hostedConnectOrigin, sessionCookieOptions } from '@/lib/sdc/environment';
 
 const metaWebhook = '/api/whatsapp/webhook';
+// KareOps Connect (SDC 9F): Meta's Flow data endpoint — signed and encrypted by Meta, no browser origin.
+const metaFlowEndpoint = '/api/sdc/meta-flows/endpoint';
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const providerRequest = pathname.startsWith('/api/v1/') ||
-    (pathname === metaWebhook && ['GET', 'POST'].includes(request.method));
+    (pathname === metaWebhook && ['GET', 'POST'].includes(request.method)) ||
+    (pathname === metaFlowEndpoint && request.method === 'POST');
   const hostedOrigin = hostedConnectOrigin(process.env);
   const host = request.headers.get('host')?.toLowerCase().replace(/:443$/, '');
   // Vercel enforces HTTPS before middleware. No forwarded header grants access.

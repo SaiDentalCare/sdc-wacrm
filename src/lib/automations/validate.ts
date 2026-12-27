@@ -159,6 +159,12 @@ function validateOne(step: StepLike, path: string, issues: ValidationIssue[]): v
     case 'close_conversation':
       // No config required.
       break
+    case 'send_flow':
+      // KareOps Connect (SDC 9F): only the supported Meta-native Flow kind; sending is gated at publish and send.
+      if (c.flow_kind !== 'appointment_request') {
+        issues.push({ path: `${path}.flow_kind`, message: 'Choose the appointment request form.' })
+      }
+      break
     default:
       issues.push({ path, message: t('unknownStepType', { type: step.step_type }) })
   }
@@ -198,6 +204,11 @@ export function validateTriggerForActivation(
   } else if (triggerType === 'time_based') {
     if (!nonEmpty(cfg.schedule)) {
       issues.push({ path: 'trigger.schedule', message: t('scheduleRequired') })
+    }
+  } else if (triggerType === 'dental_event') {
+    // KareOps Connect (SDC 9E): a non-clinical Dental business event (see lib/sdc/workflows/program.ts).
+    if (!['appointment.booked', 'appointment.rescheduled', 'appointment.cancelled', 'appointment.completed'].includes(String(cfg.event))) {
+      issues.push({ path: 'trigger.event', message: 'Choose a Dental event.' })
     }
   } else if (triggerType === 'tag_added') {
     if (!nonEmpty(cfg.tag_id)) {

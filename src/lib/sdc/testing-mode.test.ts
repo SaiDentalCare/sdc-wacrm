@@ -16,7 +16,7 @@ import {
 } from '@/lib/sdc/testing-mode';
 import { KareOpsPolicyError, RESTRICTED_POLICY } from '@/lib/sdc/policy';
 import { isRejectedDashboardSend } from '@/lib/sdc/dashboard-send';
-import { sendMediaMessage, sendTextMessage, sendTypingIndicator } from '@/lib/whatsapp/meta-api';
+import { sendFlowMessage, sendMediaMessage, sendTextMessage, sendTypingIndicator } from '@/lib/whatsapp/meta-api';
 import { sendMessageToConversation, SendMessageError } from '@/lib/whatsapp/send-message';
 import { runAutomationsForTrigger, resumeAwaitingReply, resumePendingExecution } from '@/lib/automations/engine';
 import { dispatchInboundToFlows } from '@/lib/flows/engine';
@@ -151,6 +151,33 @@ describe('hosted Meta test sender', () => {
     vi.stubEnv('KAREOPS_PAID_MESSAGING', 'enabled');
     await expect(sendTextMessage({ ...send, hostedSender: sender })).rejects.toMatchObject({ code: 'testing_message_not_allowed' });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('9E/9F: workflow and Flow sources need their own switches; Flow messages leave only from the Flow source', async () => {
+    expect(() => hostedSendContext(account, 'text', 'workflow')).toThrow(/workflow automation is off/);
+    expect(() => hostedSendContext(account, 'interactive', 'flow')).toThrow(/flow automation is off/);
+    expect(outboundAvailability(account, hosted)).toMatchObject({ workflowAutomation: false, workflowTemplates: false, metaFlows: false });
+    vi.stubEnv('SDC_WORKFLOW_AUTOMATION', 'enabled');
+    vi.stubEnv('SDC_META_FLOWS', 'enabled');
+    expect(hostedSendContext(account, 'text', 'workflow')).toMatchObject({ source: 'workflow' });
+    expect(() => hostedSendContext(account, 'template', 'workflow')).toThrow(/message type is disabled/);
+    expect(() => hostedSendContext(account, 'text', 'flow')).toThrow(/message type is disabled/);
+    expect(() => hostedSendContext(account, 'interactive', 'inbox')).toThrow(/message type is disabled/);
+    expect(() => hostedSendContext('other-account', 'interactive', 'flow')).toThrow(KareOpsPolicyError);
+    const flowSender = hostedSendContext(account, 'interactive', 'flow')!;
+    const inboxSender = hostedSendContext(account, 'text', 'inbox')!;
+    const flow = { phoneNumberId: '456', accessToken: 'synthetic', to: '919800000001', flowId: '987654321', flowToken: 'sdcf1.synthetic', cta: 'Request appointment', bodyText: 'Tap below.' };
+    await expect(sendFlowMessage({ ...flow, hostedSender: inboxSender })).rejects.toMatchObject({ code: 'testing_message_not_allowed' });
+    // A caller that bypasses the type (no sender context) is still refused at runtime.
+    await expect(sendFlowMessage(flow as Parameters<typeof sendFlowMessage>[0])).rejects.toMatchObject({ code: 'testing_message_not_allowed' });
+    await expect(sendTextMessage({ ...send, hostedSender: flowSender })).rejects.toMatchObject({ code: 'testing_message_not_allowed' });
+    await expect(sendFlowMessage({ ...flow, cta: 'x'.repeat(31), hostedSender: flowSender })).rejects.toMatchObject({ code: 'testing_message_not_allowed' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ id: '123', phone_numbers: { data: [{ id: '456', account_mode: 'SANDBOX' }] } })));
+    await expect(sendFlowMessage({ ...flow, hostedSender: flowSender })).resolves.toEqual({ messageId: 'wamid.ok' });
+    const posted = JSON.parse(String((fetchMock.mock.calls.at(-1)?.[1] as RequestInit).body));
+    expect(posted).toMatchObject({ type: 'interactive', interactive: { type: 'flow', action: { name: 'flow', parameters: {
+      flow_message_version: '3', flow_id: '987654321', flow_cta: 'Request appointment', flow_action: 'data_exchange' } } } });
   });
 
   it('requires an independent inbox opt-in and a fresh private attachment for hosted media', async () => {

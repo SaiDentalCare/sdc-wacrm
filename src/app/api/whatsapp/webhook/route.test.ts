@@ -537,6 +537,21 @@ describe('inbound webhook: atomic unread bump (#369)', () => {
   })
 })
 
+describe('inbound webhook: completed WhatsApp Flow (SDC 9F)', () => {
+  it('stores fixed text only: the Flow response never reaches the inbox, Dental or the public webhook', async () => {
+    await runWebhook({
+      id: 'wamid.NFM1',
+      from: '15551230000',
+      timestamp: '1700000000',
+      type: 'interactive',
+      interactive: { type: 'nfm_reply', nfm_reply: { name: 'flow', body: 'Sent', response_json: '{"flow_token":"sdcf1.synthetic","full_name":"Synthetic Person"}' } },
+    })
+    expect(h.state.upsertCalls[0].row).toMatchObject({ content_type: 'interactive', content_text: '[WhatsApp form submitted]', interactive_reply_id: null })
+    expect(JSON.stringify(h.state.upsertCalls[0].row)).not.toContain('Synthetic Person')
+    expect(JSON.stringify(h.dispatchWebhookEvent.mock.calls)).not.toContain('Synthetic Person')
+  })
+})
+
 describe('inbound webhook: template quick-reply buttons (#478)', () => {
   // A customer tapping a QUICK_REPLY button on a broadcast template.
   // `context.id` points at the template message we sent — which the

@@ -25,6 +25,10 @@ export interface KareOpsPolicyView {
     /** SDC 9C/9D: Dental welcome and reminder automation readiness on this deployment. */
     welcomeAutomation?: boolean;
     reminderTemplates?: boolean;
+    /** SDC 9E/9F: published workflow messages and the Meta-native appointment request form. */
+    workflowAutomation?: boolean;
+    workflowTemplates?: boolean;
+    metaFlows?: boolean;
     reactionSimulation?: boolean;
     aiDraftSimulation?: boolean;
     scenarios?: string[];

@@ -1222,7 +1222,8 @@
         "wait": "Aguardar",
         "condition": "Condição (Se/Senão)",
         "send_webhook": "Enviar webhook",
-        "close_conversation": "Fechar conversa"
+        "close_conversation": "Fechar conversa",
+        "send_flow": "Enviar formulário do WhatsApp"
       },
       "triggers": {
         "new_message_received": {
@@ -1256,6 +1257,10 @@
         "time_based": {
           "label": "Por horário",
           "hint": "Em um agendamento recorrente"
+        },
+        "dental_event": {
+          "label": "Evento odontológico",
+          "hint": "Quando o sistema odontológico informa um evento de consulta (somente fluxos SDC)"
         }
       },
       "trigger": "Gatilho",

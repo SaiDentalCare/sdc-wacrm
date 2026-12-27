@@ -494,6 +494,11 @@ async function postToMessagesEndpoint(
   // this file reaches Meta through here; a refusal throws before fetch.
   const hosted = isHostedDevelopment(process.env)
   let budgetAttempt: string | null = null
+  // SDC 9F: a WhatsApp Flow message leaves only from the Flow source, and the Flow source sends nothing else.
+  const isFlowMessage = body.type === 'interactive' && (body.interactive as { type?: unknown } | undefined)?.type === 'flow'
+  if (isFlowMessage !== (sender?.source === 'flow')) {
+    throw new KareOpsPolicyError('testing_message_not_allowed', 'WhatsApp Flow messages are sent only by the guarded Flow sender. Nothing was sent.')
+  }
   if (hosted) {
     const approved = hostedSendContext(sender?.accountId ?? '', String(body.type), sender?.source)
     assertTestRecipient(typeof body.to === 'string' && body.recipient === undefined ? body.to : '')
@@ -1124,6 +1129,51 @@ export async function sendTypingIndicator(
  *   https://developers.facebook.com/docs/whatsapp/cloud-api/messages/interactive-reply-buttons-messages
  *   https://developers.facebook.com/docs/whatsapp/cloud-api/messages/interactive-list-messages
  */
+export interface SendFlowMessageArgs {
+  phoneNumberId: string
+  accessToken: string
+  to: string
+  bodyText: string
+  /** Meta Flow id (numeric). */
+  flowId: string
+  /** Opaque, signed, expiring session token (SDC 9F). */
+  flowToken: string
+  cta: string
+  hostedSender: HostedManualSender
+}
+
+/**
+ * SDC 9F: an in-window WhatsApp Flow message opened through the data endpoint (`flow_action: data_exchange`, so
+ * the endpoint's INIT answer provides the first screen). Only the guarded Flow source may call this.
+ */
+export async function sendFlowMessage(args: SendFlowMessageArgs): Promise<MetaSendResult> {
+  if (!/^[1-9][0-9]{0,39}$/.test(args.flowId) || !args.flowToken || args.flowToken.length > 200 ||
+      !args.cta.trim() || args.cta.length > 30 || !args.bodyText.trim() || args.bodyText.length > 1024) {
+    throw new KareOpsPolicyError('testing_message_not_allowed', 'The WhatsApp Flow message is not valid. Nothing was sent.')
+  }
+  return postMessage({
+    phoneNumberId: args.phoneNumberId,
+    accessToken: args.accessToken,
+    to: args.to,
+    type: 'interactive',
+    payload: {
+      type: 'flow',
+      body: { text: args.bodyText },
+      action: {
+        name: 'flow',
+        parameters: {
+          flow_message_version: '3',
+          flow_token: args.flowToken,
+          flow_id: args.flowId,
+          flow_cta: args.cta,
+          flow_action: 'data_exchange',
+        },
+      },
+    },
+    hostedSender: args.hostedSender,
+  })
+}
+
 export const INTERACTIVE_LIMITS = {
   maxButtons: 3,
   buttonTitleMaxLength: 20,

@@ -32,7 +32,9 @@ import { ECHO_FIELD, handleMessageEchoes, type EchoChangeValue } from '@/lib/sdc
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 // KareOps Connect (SDC W7): inbound STOP/START consent keywords.
 import { applyInboundConsentKeyword, parseConsentKeyword } from '@/lib/sdc/consent'
-import { inboundWelcomeHints } from '@/lib/sdc/welcome'
+import { inactiveLongEnough, inboundWelcomeHints, welcomeAutomationEnabled } from '@/lib/sdc/welcome'
+import { FLOW_REPLY_TEXT, handleFlowReply } from '@/lib/sdc/meta-flows/reply'
+import { drainRuns, ingestEvent, workflowRuntimeEnabled } from '@/lib/sdc/workflows/runtime'
 // KareOps Connect (SDC Phase 6B.3A): a forwarded portal link is stored without its token.
 import { redactPortalTokens } from '@/lib/sdc/redact'
 import {
@@ -95,9 +97,11 @@ interface WhatsAppMessage {
    * to advance the per-contact run.
    */
   interactive?: {
-    type: 'button_reply' | 'list_reply'
+    type: 'button_reply' | 'list_reply' | 'nfm_reply'
     button_reply?: { id: string; title: string }
     list_reply?: { id: string; title: string; description?: string }
+    /** SDC 9F: a completed WhatsApp Flow. `response_json` is never stored (see lib/sdc/meta-flows/reply.ts). */
+    nfm_reply?: { name?: string; body?: string; response_json?: string }
   }
   /**
    * Set when the customer taps a QUICK_REPLY button on a *template*
@@ -1062,6 +1066,49 @@ async function processMessage(
     })
   }
 
+  // KareOps Connect (SDC 9F): a completed WhatsApp Flow closes its session (token, account and contact checked).
+  const flowReply = message.type === 'interactive' && message.interactive?.type === 'nfm_reply'
+  if (flowReply) {
+    await handleFlowReply(supabaseAdmin(), {
+      accountId,
+      contactId: contactRecord.id,
+      whatsappMessageId: message.id,
+      responseJson: message.interactive?.nfm_reply?.response_json,
+    }).catch(() => console.warn('[sdc] flow reply not recorded'))
+  }
+
+  // KareOps Connect (SDC 9E): published workflows. The upstream engines above never run on an SDC
+  // deployment, so this is the only automation owner. Consent keywords, opt-outs and Flow completions
+  // never trigger a workflow. A welcome-eligible message carries the welcome period anchor, so a workflow
+  // and the built-in welcome claim the same atomic guard and at most one of them answers.
+  if (workflowRuntimeEnabled() && !optedOutNow && !consentChange && !flowReply) {
+    const previous = welcomeHints.previous_inbound_at
+    const eligible = welcomeAutomationEnabled() && welcomeHints.previous_inbound_verified === true &&
+      welcomeHints.consent_keyword !== true && welcomeHints.unsupported !== true &&
+      inactiveLongEnough(typeof previous === 'string' ? previous : null, receivedAt)
+    const ingested = await ingestEvent(supabaseAdmin(), {
+      accountId,
+      eventKey: `wa:${message.id}`.slice(0, 200),
+      source: 'inbound',
+      triggerTypes: isFirstInboundMessage
+        ? ['first_inbound_message', 'new_message_received', 'keyword_match']
+        : ['new_message_received', 'keyword_match'],
+      contactId: contactRecord.id,
+      conversationId: conversation.id,
+      occurredAt: receivedAt,
+      facts: {
+        message_id: String(insertedRows[0].id),
+        ...(eligible ? { welcome_anchor: typeof previous === 'string' ? previous : 'none' } : {}),
+      },
+      messageText: inboundText,
+    }).catch(() => null)
+    if (ingested?.status === 'ingested' && ingested.queued.length) {
+      // Bounded: the rest (and every delayed step) is picked up by the authenticated drain.
+      await drainRuns(supabaseAdmin(), { accountId, runIds: ingested.queued, limit: ingested.queued.length, deadline: Date.now() + 15_000 })
+        .catch(() => console.warn('[sdc] workflow drain deferred'))
+    }
+  }
+
   // message.received webhook (public API). Awaited — not fire-and-forget
   // — because we're inside the route's `after()` block, which only keeps
   // the function alive for promises it can see; a detached promise could
@@ -1267,6 +1314,10 @@ async function parseMessageContent(
       // Use the human-readable title as contentText so the inbox bubble
       // renders the tap legibly ("Existing customer"), and stash the
       // stable id separately so the Flows engine can route on it.
+      // SDC 9F: a completed Flow is stored with fixed text only; its response stays out of the inbox.
+      if (message.interactive?.type === 'nfm_reply') {
+        return { ...empty, contentText: FLOW_REPLY_TEXT }
+      }
       const reply =
         message.interactive?.button_reply ?? message.interactive?.list_reply
       if (reply?.id) {

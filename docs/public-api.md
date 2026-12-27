@@ -731,6 +731,69 @@ is refused `403` and nothing is sent. Text only. On the live sender it
 reserves the service ceiling under the `welcome` budget feature. The 6B.4
 switches keep governing every other profile.
 
+### `POST /api/v1/workflow-events` (Phase 9E)
+
+Scope `messages:send`. Dental reports one non-clinical appointment event for a
+contact it has linked. Published workflows with the `dental_event` trigger for
+that event start, now or after their configured delay. Hosted development only,
+with `SDC_WORKFLOW_AUTOMATION=enabled` (default off); otherwise
+`409 workflow_automation_off` and nothing starts.
+
+Body (any other field is refused `400`):
+
+```jsonc
+{ "event_id": "wf:<appointment>:<version>:appointment.booked", // 8-120 of A-Z a-z 0-9 . _ : -
+  "event": "appointment.booked",   // | .rescheduled | .cancelled | .completed
+  "contact_id": "<uuid>",          // this account's contact, else 404
+  "occurred_at": "<ISO time>",     // at most 24 h old and 5 min ahead, else 409 event_stale
+  "appointment_ref": "<16-64 hex>" } // opaque; never an appointment id
+```
+
+`202 { "data": { "status": "accepted", "queued": 1, "skipped": [...] } }`.
+Idempotent: the same `event_id` never starts a workflow twice (unique
+`(account_id, event_key, trigger_type)` on `sdc_workflow_events` and
+`(automation_id, event_id)` on `sdc_workflow_runs`), so Dental may deliver an
+event again after a lost answer. `409 workflow_paused` while the
+account's workflows are paused. Messages leave only through the published
+workflow's send steps, each re-checked (consent, opt-out, testing recipients,
+sender, sender budget, pause and switches) immediately before it is sent.
+
+### `POST /api/v1/workflow-runs/drain` (Phase 9E)
+
+Scope `messages:send`, empty body. The authenticated timer for delayed workflow
+steps: claims at most 10 due runs of the key's account with fenced leases and
+stops after 20 s. Dental's one-shot maintenance command calls it, so delayed
+steps resume after idle shutdowns on either host; the existing automation cron
+also drains. A recovered lease never resends: an in-flight send becomes
+`unknown`, a sent one is not repeated. `200 { "data": { "claimed",
+"completed", "waiting", "failed", "unknown", "cancelled", "deferred" } }`;
+`409 workflow_automation_off` when the switch is off.
+
+### WhatsApp Flows endpoint and Dental bridge (Phase 9F)
+
+`POST /api/sdc/meta-flows/endpoint` is the Flow data endpoint registered in
+Meta (`${NEXT_PUBLIC_SITE_URL}/api/sdc/meta-flows/endpoint`). Not an API-key
+route: Meta signs the raw body (`X-Hub-Signature-256` with `META_APP_SECRET`,
+else `432`) and encrypts it (RSA-OAEP-SHA256 AES key, AES-128-GCM body, with
+`SDC_META_FLOW_PRIVATE_KEY`, optionally `SDC_META_FLOW_PREVIOUS_PRIVATE_KEY`
+during rotation; else `421`). Responses are encrypted with the flipped IV.
+Body at most 64 KB. `404` unless `SDC_META_FLOWS=enabled`. The `flow_token` is
+an expiring HMAC token (`SDC_META_FLOW_TOKEN_SECRET`) bound to the account,
+contact, published definition and session; anything else, or anything after
+the submission, is `427`.
+
+For the appointment request form KareOps calls Dental at
+`POST <SDC_FLOW_DENTAL_ORIGIN>/api/integrations/connect/webhooks/flow-booking`,
+signed like a webhook delivery (`X-Wacrm-Signature`) with the secret of the
+account's active endpoint subscribed to `sdc.contact.inbound` on that origin
+(no new secret). Body `{ account_id, action, request_id, sent_at, ... }` with
+`action` `options` (dates), `slots` (`date`) or `request` (`session_ref`,
+`contact_id`, `mobile`, `full_name`, `dentist_id`, `start_at`, `consent: true`).
+Dental answers `{ data }` or `{ code }` (`slot_unavailable`,
+`booking_unavailable`, `duplicate`, `rate_limited`, `invalid`); every request
+is a staff-approved guest request, and the same `session_ref` is the same
+request.
+
 ### `sdc.message.status_updated` (Phase 5)
 
 Fires, in addition to `message.status_updated`, when a message sent through

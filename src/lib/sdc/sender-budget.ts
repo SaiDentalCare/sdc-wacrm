@@ -4,14 +4,18 @@ import type { HostedManualSender } from './testing-mode';
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
-/** Budget features (sdc_007). Templates reserve the separate operator-approved template ceiling. */
-export type SenderBudgetFeature = 'manual_text' | 'manual_media' | 'utility_template' | 'welcome' | 'reminder';
-export const TEMPLATE_BUDGET_FEATURES: ReadonlySet<SenderBudgetFeature> = new Set(['utility_template', 'reminder']);
+/** Budget features (sdc_007, sdc_009). Templates reserve the separate operator-approved template ceiling. */
+export type SenderBudgetFeature = 'manual_text' | 'manual_media' | 'utility_template' | 'welcome' | 'reminder'
+  | 'automation' | 'automation_template' | 'meta_flow';
+export const TEMPLATE_BUDGET_FEATURES: ReadonlySet<SenderBudgetFeature> = new Set(['utility_template', 'reminder', 'automation_template']);
 
 /** Which approved feature a live submission draws on. Automated sources never share a manual feature. */
 export function senderBudgetFeature(source: HostedManualSender['source'], kind: string): SenderBudgetFeature {
   if (source === 'welcome') return 'welcome';
   if (source === 'reminder') return 'reminder';
+  // SDC 9E/9F (sdc_009): workflows and Flow messages never draw on a manual feature.
+  if (source === 'workflow') return kind === 'template' ? 'automation_template' : 'automation';
+  if (source === 'flow') return 'meta_flow';
   if (kind === 'template') return 'utility_template';
   return kind === 'text' ? 'manual_text' : 'manual_media';
 }

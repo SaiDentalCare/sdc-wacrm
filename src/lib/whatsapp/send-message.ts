@@ -27,6 +27,7 @@ import {
   sendMediaMessage,
   sendInteractiveButtons,
   sendInteractiveList,
+  sendFlowMessage,
   type MediaKind,
 } from '@/lib/whatsapp/meta-api';
 import {
@@ -110,6 +111,8 @@ export interface SendMessageParams {
   /** KareOps Connect (SDC W1): the API Idempotency-Key, stored on the message for reconciliation. */
   clientReference?: string | null;
   hostedSource?: HostedSendSource;
+  /** SDC 9F: an in-window WhatsApp Flow message; only with `messageType: 'interactive'` and `hostedSource: 'flow'`. */
+  flowMessage?: { flowId: string; flowToken: string; cta: string; bodyText: string } | null;
 }
 
 export interface SendMessageResult {
@@ -235,13 +238,20 @@ export async function sendMessageToConversation(
     );
   }
 
-  validateSendMessageParams({
-    messageType,
-    contentText,
-    mediaUrl,
-    templateName,
-    interactivePayload,
-  });
+  const flowMessage = params.flowMessage ?? null;
+  if (flowMessage || params.hostedSource === 'flow') {
+    if (!flowMessage || messageType !== 'interactive' || params.hostedSource !== 'flow' || interactivePayload) {
+      throw new SendMessageError('bad_request', 'A WhatsApp Flow message needs the guarded Flow sender.', 400);
+    }
+  } else {
+    validateSendMessageParams({
+      messageType,
+      contentText,
+      mediaUrl,
+      templateName,
+      interactivePayload,
+    });
+  }
 
   let hostedSender: HostedManualSender | null;
   try {
@@ -250,6 +260,10 @@ export async function sendMessageToConversation(
       throw new SendMessageError('bad_request', 'An Idempotency-Key is required for hosted WhatsApp acceptance.', 400);
     }
     if (hostedSender && clientReference) hostedSender = { ...hostedSender, requestKey: clientReference };
+    // SDC 9F: Flow messages exist only on the hosted acceptance sender.
+    if (flowMessage && !hostedSender) {
+      throw new SendMessageError('testing_message_not_allowed', 'WhatsApp Flow messages are available only on the hosted acceptance sender.', 403);
+    }
   } catch (err) {
     if (err instanceof KareOpsPolicyError) throw new SendMessageError(err.code, err.message, err.status);
     throw err;
@@ -455,6 +469,16 @@ export async function sendMessageToConversation(
       });
       return result.messageId;
     }
+    if (flowMessage && hostedSender) {
+      const result = await sendFlowMessage({
+        phoneNumberId: config.phone_number_id,
+        accessToken,
+        to: phone,
+        ...flowMessage,
+        hostedSender,
+      });
+      return result.messageId;
+    }
     if (messageType === 'interactive') {
       const p = interactivePayload!;
       if (p.kind === 'buttons') {
@@ -559,7 +583,9 @@ export async function sendMessageToConversation(
   // most importantly) sends none, and storing null there left the
   // Inbox rendering an empty bubble — issue #483.
   const persistedText =
-    messageType === 'interactive'
+    flowMessage
+      ? flowMessage.bodyText
+      : messageType === 'interactive'
       ? interactivePayload!.body
       : messageType === 'template'
         ? templateContentText(
@@ -583,7 +609,7 @@ export async function sendMessageToConversation(
           : mediaUrl || null,
       template_name: templateName || null,
       interactive_payload:
-        messageType === 'interactive' ? interactivePayload : null,
+        messageType === 'interactive' && !flowMessage ? interactivePayload : null,
       message_id: waMessageId,
       status: 'sent',
       reply_to_message_id: replyToMessageId || null,
@@ -606,7 +632,9 @@ export async function sendMessageToConversation(
   await applyPendingMessageStatuses(supabaseAdmin(), accountId, waMessageId);
 
   const lastMessageText =
-    messageType === 'interactive'
+    flowMessage
+      ? flowMessage.bodyText
+      : messageType === 'interactive'
       ? interactivePayloadPreviewText(interactivePayload!)
       : persistedText || `[${messageType}]`;
 

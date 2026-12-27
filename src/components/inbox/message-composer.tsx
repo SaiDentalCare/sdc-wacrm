@@ -22,6 +22,7 @@ import {
   Plus,
   MessageSquareDashed,
   Zap,
+  ClipboardList,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { GatedButton } from "@/components/ui/gated-button";
@@ -48,6 +49,7 @@ import {
 } from "@/lib/storage/upload-media";
 import { ReplyQuote } from "./reply-quote";
 import { useKareOpsPolicy } from "@/hooks/use-kareops-policy";
+import { newSendKey } from "@/lib/sdc/dashboard-send";
 import { useTranslations } from "next-intl";
 import {
   InteractiveBuilder,
@@ -163,6 +165,29 @@ export function MessageComposer({
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [drafting, setDrafting] = useState(false);
+  // KareOps Connect (SDC 9F): the published appointment request form, only when the deployment reports it ready.
+  const metaFlowsReady = kareOps.view?.outbound_messaging?.metaFlows === true;
+  const [sendingForm, setSendingForm] = useState(false);
+
+  async function sendAppointmentForm() {
+    if (sendingForm) return;
+    setSendingForm(true);
+    try {
+      // One key per click: a retry of this action can only replay it, never send a second form.
+      const res = await fetch("/api/sdc/meta-flows/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": newSendKey() },
+        body: JSON.stringify({ conversation_id: conversationId, flow_kind: "appointment_request" }),
+      });
+      const body = await res.json().catch(() => null);
+      if (res.ok) toast.success("Appointment request form sent.");
+      else toast.error(body?.error ?? "The form was not sent.");
+    } catch {
+      toast.error("Connection lost: the form may have been sent. Check the conversation before sending it again.");
+    } finally {
+      setSendingForm(false);
+    }
+  }
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Enter-to-send only on devices with a mouse/keyboard (fine pointer).
@@ -748,6 +773,12 @@ export function MessageComposer({
                 <Zap className="mr-2 h-4 w-4" />
                 {t("quickReplies")}
               </DropdownMenuItem>
+              {metaFlowsReady && !readOnly && (
+                <DropdownMenuItem disabled={sendingForm} onClick={() => void sendAppointmentForm()}>
+                  <ClipboardList className="mr-2 h-4 w-4" />
+                  Appointment request form
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
 

@@ -32,6 +32,10 @@ export async function GET(request: Request) {
         // SDC 9C/9D: Dental automation switches, each ready only with its own budget feature on the live sender.
         welcome_automation: outbound.enabled && outbound.welcomeAutomation === true,
         reminder_templates: outbound.enabled && outbound.reminderTemplates === true,
+        // SDC 9E/9F: published workflow messages and Meta-native Flow forms, each behind its own switch and budget feature.
+        workflow_automation: outbound.enabled && outbound.workflowAutomation === true,
+        workflow_templates: outbound.enabled && outbound.workflowTemplates === true,
+        meta_flows: outbound.enabled && outbound.metaFlows === true,
         // SDC 9B.2: the operator-approved INR ceilings and what remains (controlled live sender only).
         sender_budget: budget ? {
           currency: 'INR', service_ceiling_micros: budget.service_ceiling ?? null, template_ceiling_micros: budget.template_ceiling ?? null,

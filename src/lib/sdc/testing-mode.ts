@@ -57,9 +57,12 @@ function outboundRestriction(env: Record<string, string | undefined>): string | 
 }
 
 type Environment = Record<string, string | undefined>;
-/** `welcome` and `reminder` are Dental automation (SDC 9C/9D), each behind its own deployment switch. */
-export type HostedSendSource = 'inbox' | 'dental' | 'welcome' | 'reminder';
-const HOSTED_SOURCES: ReadonlySet<string> = new Set(['inbox', 'dental', 'welcome', 'reminder']);
+/**
+ * `welcome` and `reminder` are Dental automation (SDC 9C/9D); `workflow` is a published Connect workflow (9E);
+ * `flow` is an in-window WhatsApp Flow message (9F). Each is behind its own deployment switch.
+ */
+export type HostedSendSource = 'inbox' | 'dental' | 'welcome' | 'reminder' | 'workflow' | 'flow';
+const HOSTED_SOURCES: ReadonlySet<string> = new Set(['inbox', 'dental', 'welcome', 'reminder', 'workflow', 'flow']);
 export type HostedAcceptanceMode = 'simulation' | 'meta_test_text' | 'live_business';
 export type HostedTestSender = { accountId: string; wabaId: string; phoneNumberId: string };
 export type HostedManualSender = HostedTestSender & {
@@ -84,6 +87,19 @@ export function hostedWelcomeAutomation(env: Environment = process.env): boolean
 export function hostedReminderAutomation(env: Environment = process.env): boolean {
   return Boolean(hostedAcceptanceMode(env)) && switchOn(env.SDC_REMINDER_AUTOMATION);
 }
+/**
+ * SDC 9E: SDC_WORKFLOW_AUTOMATION=enabled runs published Connect workflows (hosted development only). In the
+ * simulation stage their messages are simulated only with KAREOPS_SIMULATE_AUTOMATION=true.
+ */
+export function hostedWorkflowAutomation(env: Environment = process.env): boolean {
+  return Boolean(hostedAcceptanceMode(env)) && switchOn(env.SDC_WORKFLOW_AUTOMATION);
+}
+
+/** SDC 9F: SDC_META_FLOWS=enabled allows in-window WhatsApp Flow messages and their responses (hosted development only). */
+export function hostedMetaFlows(env: Environment = process.env): boolean {
+  return Boolean(hostedAcceptanceMode(env)) && switchOn(env.SDC_META_FLOWS);
+}
+
 export const ACCEPTANCE_SCENARIOS = {
   automation: 'KAREOPS_SIMULATE_AUTOMATION',
   internal_flow: 'KAREOPS_SIMULATE_INTERNAL_FLOWS',
@@ -139,6 +155,11 @@ export function outboundAvailability(accountId: string, env: Environment = proce
     utilityTemplateAllowlist: utility ? [...delivery.allowlist] : [],
     welcomeAutomation: !reason && hostedWelcomeAutomation(env),
     reminderTemplates: !reason && hostedReminderAutomation(env) && (utility || templateSimulation),
+    // SDC 9E/9F: workflow messages and Flow messages. Simulation needs its own scenario flag.
+    workflowAutomation: !reason && hostedWorkflowAutomation(env) &&
+      (acceptanceMode !== 'simulation' || env.KAREOPS_SIMULATE_AUTOMATION === 'true'),
+    workflowTemplates: !reason && hostedWorkflowAutomation(env) && (utility || (templateSimulation && env.KAREOPS_SIMULATE_AUTOMATION === 'true')),
+    metaFlows: !reason && hostedMetaFlows(env),
     reactionSimulation: !reason && acceptanceMode === 'simulation' && env.KAREOPS_SIMULATE_REACTIONS === 'true',
     aiDraftSimulation: !reason && acceptanceMode === 'simulation' && env.KAREOPS_SIMULATE_AI_DRAFTS === 'true',
     scenarios: !reason && acceptanceMode === 'simulation'
@@ -169,13 +190,18 @@ export async function accountOutboundAvailability(db: SupabaseClient, accountId:
         utilityTemplates: availability.utilityTemplates && ready('utility_template', budget.template_ceiling),
         liveUtilityTemplates: availability.liveUtilityTemplates && ready('utility_template', budget.template_ceiling),
         welcomeAutomation: availability.welcomeAutomation && ready('welcome', budget.service_ceiling),
-        reminderTemplates: availability.reminderTemplates && ready('reminder', budget.template_ceiling) };
+        reminderTemplates: availability.reminderTemplates && ready('reminder', budget.template_ceiling),
+        workflowAutomation: availability.workflowAutomation && ready('automation', budget.service_ceiling),
+        workflowTemplates: availability.workflowTemplates && ready('automation_template', budget.template_ceiling),
+        metaFlows: availability.metaFlows && ready('meta_flow', budget.service_ceiling) };
     }
     return { ...availability, enabled: false, mediaEnabled: false, utilityTemplates: false, liveUtilityTemplates: false,
-      welcomeAutomation: false, reminderTemplates: false, reason: 'The live sender approval or daily/monthly budget is unavailable.', budget };
+      welcomeAutomation: false, reminderTemplates: false, workflowAutomation: false, workflowTemplates: false, metaFlows: false,
+      reason: 'The live sender approval or daily/monthly budget is unavailable.', budget };
   }
   return { ...availability, enabled: false, mediaEnabled: false, utilityTemplates: false, liveUtilityTemplates: false,
-    welcomeAutomation: false, reminderTemplates: false, reason: 'The approved Meta test sender is not configured for this account.' };
+    welcomeAutomation: false, reminderTemplates: false, workflowAutomation: false, workflowTemplates: false, metaFlows: false,
+    reason: 'The approved Meta test sender is not configured for this account.' };
 }
 
 /**
@@ -189,11 +215,14 @@ export function hostedSendContext(accountId: string, messageType: string, source
   if (!availability.enabled || !sender || !source || !HOSTED_SOURCES.has(source)) {
     throw new KareOpsPolicyError('testing_message_not_allowed', availability.reason ?? 'Hosted acceptance allows only manual requests from the inbox or Dental.');
   }
-  if ((source === 'welcome' && !availability.welcomeAutomation) || (source === 'reminder' && !availability.reminderTemplates)) {
+  if ((source === 'welcome' && !availability.welcomeAutomation) || (source === 'reminder' && !availability.reminderTemplates) ||
+      (source === 'workflow' && !availability.workflowAutomation) || (source === 'flow' && !availability.metaFlows)) {
     throw new KareOpsPolicyError('testing_message_not_allowed', `Hosted ${source} automation is off on this deployment. Nothing was sent.`);
   }
   const supported = source === 'welcome' ? messageType === 'text'
     : source === 'reminder' ? messageType === 'template'
+    : source === 'workflow' ? messageType === 'text' || (messageType === 'template' && availability.workflowTemplates)
+    : source === 'flow' ? messageType === 'interactive'
     : messageType === 'text' || (availability.utilityTemplates && messageType === 'template') || (source === 'inbox' && (
     (availability.mediaEnabled && HOSTED_MEDIA_TYPES.has(messageType)) ||
     (availability.templateSimulation && messageType === 'template') ||

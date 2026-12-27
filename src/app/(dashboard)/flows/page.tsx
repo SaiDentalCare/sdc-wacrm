@@ -33,6 +33,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
+import { SdcMetaFlowsPanel } from "@/components/sdc/meta-flows-panel";
 
 /**
  * Flows list page.
@@ -223,6 +224,8 @@ export default function FlowsPage() {
           {t("newFlow")}
         </GatedButton>
       </header>
+
+      <SdcMetaFlowsPanel />
 
       {flows.length === 0 ? (
         <EmptyState

@@ -11,6 +11,7 @@ const socket = process.env.SDC_TEST_PG_SOCKET ?? ''
 const port = process.env.SDC_TEST_PG_PORT ?? '54219'
 const migration = fileURLToPath(new URL('./sdc_006_sender_budget.sql', import.meta.url))
 const templateMigration = fileURLToPath(new URL('./sdc_007_template_budget.sql', import.meta.url))
+const automationMigration = fileURLToPath(new URL('./sdc_009_automation_budget.sql', import.meta.url))
 const account = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const otherAccount = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
@@ -118,4 +119,29 @@ test('sdc_007: template ceilings, definite-refusal release, acceptance and opera
   assert.equal(await sql(`select public.sdc_settle_sender_attempt('${templates[0]}',0,'meta-invoice-2026-12')`), 'f', 'a released hold is never settled')
   assert.equal(await sql(`select daily_used,unresolved from public.sdc_sender_budget_usage('911','${account}')`), '2170000|2')
   await assert.rejects(sql(`set role anon; select public.sdc_accept_sender_attempt('${welcome}','911','${account}','wamid.x')`), /permission denied/)
+})
+
+// Runs after the sdc_007 test above, on the same disposable server.
+test('sdc_009: workflow and Meta Flow features keep their own ceilings and every earlier rule', { skip: !socket }, async () => {
+  await psql('-f', automationMigration)
+  await psql('-f', automationMigration) // idempotent re-run
+  await sql(`insert into public.sdc_sender_budget_approvals
+    (phone_number_id,waba_id,account_id,enabled,approval_ref,approved_by,rate_card_ref,expires_at,daily_micros,monthly_micros,service_ceiling_micros,template_ceiling_micros,features)
+    values ('921','101','${account}',true,'approved-synthetic','operator','synthetic-rates',now()+interval '1 day',2500000,5000000,100000,1150000,array['automation','automation_template','meta_flow']),
+      ('922','101','${account}',true,'approved-synthetic','operator','synthetic-rates',now()+interval '1 day',3000000,5000000,100000,null,array['automation','automation_template']);`)
+  await assert.rejects(sql(`update public.sdc_sender_budget_approvals set features=array['broadcast'] where phone_number_id='921'`), /sdc_sender_budget_features/)
+  // A feature not approved for this sender is refused; earlier features stay valid on other senders.
+  assert.equal(await reserve('921', 'auto-manual-text', 'manual_text'), '')
+  assert.ok(await reserve('911', 'legacy-text-after-009', 'manual_text'))
+  // automation_template uses the template ceiling and is refused without one.
+  assert.equal(await reserve('922', 'auto-tpl-no-ceiling', 'automation_template'), '')
+  assert.ok(await reserve('922', 'auto-text-service', 'automation'))
+  const flow = await reserve('921', 'flow-1', 'meta_flow')
+  assert.ok(flow)
+  assert.equal(await sql(`select reserved_micros from public.sdc_sender_budget_attempts where id='${flow}'`), '100000')
+  // Concurrent automation templates never exceed the daily cap: 0.10 + two ceilings of 1.15 fit in 2.50.
+  const templates = (await Promise.all(Array.from({ length: 5 }, (_, index) => reserve('921', `auto-tpl-${index}`, 'automation_template')))).filter(Boolean)
+  assert.equal(templates.length, 2)
+  assert.equal(await reserve('921', 'flow-1', 'meta_flow'), '', 'a request key reserves at most once')
+  await assert.rejects(sql(`set role anon; select public.sdc_reserve_sender_budget('921','101','${account}','anon-key-009','meta_flow');`), /permission denied/)
 })

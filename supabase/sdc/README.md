@@ -31,6 +31,14 @@ Additive, idempotent SQL for the SDC integration branch. It lives outside
    9D). Development only, after `sdc_006`, under the same approval. Additive and
    idempotent. Validate 7 and 8 first with
    `SDC_TEST_PG_SOCKET=<private-disposable-socket> node --test supabase/sdc/sender-budget.test.mjs`.
+9. `sdc_008_workflow_runtime.sql` — published workflow versions, the emergency
+   pause, workflow events and runs (Phase 9E) and Meta Flow definitions,
+   sessions and response history (Phase 9F). Development only, after `sdc_003`,
+   under the same approval. Additive; service role only.
+10. `sdc_009_automation_budget.sql` — `automation`, `automation_template` and
+   `meta_flow` sender-budget features (the template ceiling applies to
+   `automation_template`). Development only, after `sdc_007`. Validate with the
+   same disposable-socket test as 7 and 8.
 
 Re-run 2–6 (in order) after applying any new upstream migration, and after
 pulling a new version of this branch. Re-running also upgrades an older SDC
