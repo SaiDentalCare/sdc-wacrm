@@ -44,6 +44,13 @@ export interface KareOpsPolicyView {
   manual_testing?: { enabled: boolean; recipients: string[] };
   /** Automations, flows and AI auto-replies may run (KAREOPS_AUTOMATED_MESSAGING + KAREOPS_GENERAL_AUTOMATION). */
   automated_messaging?: { enabled: boolean };
+  /** SDC 9G: guarded AI drafts on an SDC deployment; null elsewhere (upstream draft behaviour). */
+  ai_assist?: {
+    available: boolean;
+    execution: 'mock' | 'external' | null;
+    paused: boolean;
+    features: { reply_suggestion: boolean; rewrite: boolean; translate: boolean };
+  } | null;
 }
 
 type PolicyPatch = Partial<Record<keyof KareOpsPolicyView["overrides"], boolean | null>>;

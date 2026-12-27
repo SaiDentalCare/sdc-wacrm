@@ -15,6 +15,9 @@ import { AiError } from '@/lib/ai/types'
 import { getT } from '@/lib/i18n/translate'
 import { acceptanceSimulationEnabled, assertTestRecipient } from '@/lib/sdc/testing-mode'
 import { assertContactCanReceive } from '@/lib/sdc/consent'
+import { unguardedAiBlocked } from '@/lib/sdc/ai-assist/config'
+import { AiAssistError, generateGuardedDraft, parseAssistRequest } from '@/lib/sdc/ai-assist/assist'
+import { redactText, TRANSLATE_LANGUAGES } from '@/lib/sdc/ai-assist/context'
 
 const t = getT('Api')
 
@@ -26,13 +29,20 @@ const t = getT('Api')
  *
  * Uses the account's configured provider/key (BYO). Read-only: it never
  * sends or stores anything, just hands text back to the composer.
+ *
+ * KareOps Connect (SDC 9G): on SDC deployments the provider is reached only
+ * through the guarded pipeline (src/lib/sdc/ai-assist): body
+ * { conversation_id, mode?: reply_suggestion|rewrite|translate, text?, language?, tone? }
+ * and an Idempotency-Key header; returns { draft, mode, execution, review_required }.
  */
 export async function POST(request: Request) {
   try {
     const { supabase, accountId, userId } = await requireRole('agent')
     // KareOps Connect (SDC W3): external AI follows clinic policy.
     const simulate = acceptanceSimulationEnabled(accountId, 'KAREOPS_SIMULATE_AI_DRAFTS')
-    if (!simulate) await assertFeatureEnabled(accountId, 'externalAiEnabled')
+    // SDC 9G: no unbudgeted provider call on an SDC deployment.
+    const guarded = !simulate && unguardedAiBlocked()
+    if (!simulate && !guarded) await assertFeatureEnabled(accountId, 'externalAiEnabled')
 
     const userLimit = checkRateLimit(`ai-draft:${userId}`, RATE_LIMITS.aiDraft)
     if (!userLimit.success) return rateLimitResponse(userLimit)
@@ -44,6 +54,24 @@ export async function POST(request: Request) {
     if (!accountLimit.success) return rateLimitResponse(accountLimit)
 
     const body = await request.json().catch(() => null)
+    if (guarded) {
+      const assist = parseAssistRequest(body, request.headers.get('idempotency-key'))
+      const result = await generateGuardedDraft({ db: supabase, admin: supabaseAdmin() }, accountId, userId, assist)
+      if (result.execution === 'external') {
+        after(async () => {
+          try {
+            await logAiUsage(supabaseAdmin(), {
+              accountId, conversationId: assist.conversationId, mode: 'draft',
+              provider: result.provider, model: result.model, usage: result.usage,
+            })
+          } catch {
+            console.error('[ai/draft] usage log skipped')
+          }
+        })
+      }
+      // Never sent here: staff review, edit and send it through the normal composer.
+      return NextResponse.json({ draft: result.draft, mode: result.mode, execution: result.execution, review_required: true })
+    }
     const conversationId =
       body && typeof body.conversation_id === 'string' ? body.conversation_id : ''
     if (!conversationId) {
@@ -74,9 +102,24 @@ export async function POST(request: Request) {
       if (!contact) return NextResponse.json({ error: t('common.conversationNotFound') }, { status: 404 })
       assertTestRecipient(contact.phone ?? '')
       await assertContactCanReceive(accountId, contact.id, { requireOptIn: true })
+      // SDC 9G: the rewrite and translate modes are simulated too (no provider, no budget).
+      const mode = body?.mode === 'rewrite' || body?.mode === 'translate' ? body.mode : 'reply_suggestion'
+      const staffText = typeof body?.text === 'string' ? redactText(body.text).slice(0, 2000) : ''
+      if (mode !== 'reply_suggestion' && !staffText) {
+        return NextResponse.json({ error: 'Type the message to rewrite or translate first.', code: 'ai_text_required' }, { status: 400 })
+      }
+      const language = typeof body?.language === 'string' && Object.hasOwn(TRANSLATE_LANGUAGES, body.language)
+        ? TRANSLATE_LANGUAGES[body.language as keyof typeof TRANSLATE_LANGUAGES]
+        : 'English'
       return NextResponse.json({
-        draft: '[Simulated draft] Thank you for contacting the clinic. Please sign in to the patient portal for your appointment details.',
+        draft: mode === 'rewrite'
+          ? `[Simulated rewrite] ${staffText}`
+          : mode === 'translate'
+            ? `[Simulated translation to ${language}] ${staffText}`
+            : '[Simulated draft] Thank you for contacting the clinic. Please sign in to the patient portal for your appointment details.',
         simulated: true,
+        mode,
+        review_required: true,
       })
     }
 
@@ -152,6 +195,9 @@ export async function POST(request: Request) {
   } catch (err) {
     const refused = kareOpsDashboardResponse(err)
     if (refused) return refused
+    if (err instanceof AiAssistError) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: err.status })
+    }
     if (err instanceof AiError) {
       return NextResponse.json(
         { error: err.message, code: err.code },

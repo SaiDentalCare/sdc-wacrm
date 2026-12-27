@@ -23,6 +23,8 @@ import {
   MessageSquareDashed,
   Zap,
   ClipboardList,
+  Wand2,
+  Languages,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { GatedButton } from "@/components/ui/gated-button";
@@ -30,6 +32,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -48,6 +52,7 @@ import {
   MEDIA_MAX_BYTES_BY_KIND,
 } from "@/lib/storage/upload-media";
 import { ReplyQuote } from "./reply-quote";
+import { AiDraftPreview } from "./ai-draft-preview";
 import { useKareOpsPolicy } from "@/hooks/use-kareops-policy";
 import { newSendKey } from "@/lib/sdc/dashboard-send";
 import { useTranslations } from "next-intl";
@@ -112,6 +117,10 @@ interface MediaDraft {
   caption: string;
 }
 
+/** SDC 9G: what the AI draft route is asked for. */
+type AiDraftRequest = { mode: "reply_suggestion" | "rewrite" | "translate"; text?: string; language?: "en" | "hi" | "te" };
+const AI_LANGUAGES = [["en", "English"], ["hi", "Hindi"], ["te", "Telugu"]] as const;
+
 interface MessageComposerProps {
   conversationId: string;
   sessionExpired: boolean;
@@ -165,6 +174,15 @@ export function MessageComposer({
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [drafting, setDrafting] = useState(false);
+  // SDC 9G: the AI draft under review (never sent from the preview). It is bound to the conversation it
+  // was drafted for: the composer is reused across conversations, so another thread never shows it.
+  const [aiDraftState, setAiPreview] = useState<{ text: string; request: AiDraftRequest; source: string | null; conversationId: string } | null>(null);
+  const aiPreview = aiDraftState?.conversationId === conversationId ? aiDraftState : null;
+  const aiAssist = kareOps.view?.ai_assist ?? null;
+  const aiSimulation = kareOps.view?.outbound_messaging?.aiDraftSimulation === true;
+  // Simulation offers every mode; SDC guarded drafts offer the switched-on features; upstream offers suggestions.
+  const aiModes = aiSimulation ? { reply_suggestion: true, rewrite: true, translate: true } : aiAssist?.features ?? null;
+  const aiVisible = aiSimulation || (aiAssist ? aiAssist.available : kareOps.externalAiEnabled);
   // KareOps Connect (SDC 9F): the published appointment request form, only when the deployment reports it ready.
   const metaFlowsReady = kareOps.view?.outbound_messaging?.metaFlows === true;
   const [sendingForm, setSendingForm] = useState(false);
@@ -310,22 +328,26 @@ export function MessageComposer({
     [adjustHeight]
   );
 
-  // Ask the AI assistant for a suggested reply and drop it into the
-  // composer for the agent to edit + send. Read-only server-side —
-  // nothing is sent until the agent hits Send.
-  const handleDraft = useCallback(async () => {
+  // Ask the AI assistant for a draft (SDC 9G: a reply suggestion, a rewrite
+  // or a translation of the staff text). It opens in a review panel: staff
+  // edit, regenerate or discard it, and "Use draft" only copies it into the
+  // composer. Read-only server-side — nothing is sent until the agent hits Send.
+  const requestDraft = useCallback(async (request: AiDraftRequest) => {
     if (drafting) return;
     setDrafting(true);
     try {
       const res = await fetch("/api/ai/draft", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversation_id: conversationId }),
+        // One key per request: a retried request is refused, never billed twice.
+        headers: { "Content-Type": "application/json", "Idempotency-Key": `ai:${newSendKey()}` },
+        body: JSON.stringify({ conversation_id: conversationId, ...request }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         if (data.code === "ai_not_configured") {
           toast.error(t("aiNotConfigured"));
+        } else if (data.code === "ai_outcome_unknown") {
+          toast.warning(data.error ?? t("draftFailed"), { duration: 10_000 });
         } else {
           toast.error(data.error ?? t("draftFailed"));
         }
@@ -336,23 +358,36 @@ export function MessageComposer({
         toast.error(t("draftEmpty"));
         return;
       }
-      setText(draftText);
-      // Let the textarea grow to fit and drop the cursor at the end so
-      // the agent can tweak immediately.
-      requestAnimationFrame(() => {
-        adjustHeight();
-        const el = textareaRef.current;
-        if (el) {
-          el.focus();
-          el.setSelectionRange(el.value.length, el.value.length);
-        }
+      setAiPreview({
+        text: draftText,
+        request,
+        source: data.simulated ? "simulated" : typeof data.execution === "string" ? data.execution : null,
+        conversationId,
       });
     } catch {
       toast.error(t("aiUnreachable"));
     } finally {
       setDrafting(false);
     }
-  }, [drafting, conversationId, adjustHeight, t]);
+  }, [drafting, conversationId, t]);
+  const handleDraft = useCallback(() => void requestDraft({ mode: "reply_suggestion" }), [requestDraft]);
+
+  // Copy the reviewed draft into the composer; the normal Send button sends it.
+  const applyAiDraft = useCallback(() => {
+    if (!aiPreview?.text.trim()) return;
+    setText(aiPreview.text);
+    setAiPreview(null);
+    // Let the textarea grow to fit and drop the cursor at the end so
+    // the agent can tweak immediately.
+    requestAnimationFrame(() => {
+      adjustHeight();
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }, [aiPreview, adjustHeight]);
 
   // ---- Interactive message + quick replies --------------------------
 
@@ -668,6 +703,19 @@ export function MessageComposer({
         }}
       />
 
+      {aiPreview && !draft && !recording && (
+        <AiDraftPreview
+          text={aiPreview.text}
+          label={aiPreview.request.mode === "rewrite" ? "AI rewrite" : aiPreview.request.mode === "translate" ? "AI translation" : "AI reply suggestion"}
+          source={aiPreview.source}
+          busy={drafting}
+          onChange={(value) => setAiPreview((current) => (current ? { ...current, text: value } : current))}
+          onUse={applyAiDraft}
+          onRegenerate={() => void requestDraft(aiPreview.request)}
+          onDiscard={() => setAiPreview(null)}
+        />
+      )}
+
       {draft ? (
         <MediaDraftPreview
           draft={draft}
@@ -794,7 +842,7 @@ export function MessageComposer({
             <LayoutTemplate className="h-4 w-4" />
           </GatedButton>}
 
-          {(kareOps.externalAiEnabled || kareOps.view?.outbound_messaging?.aiDraftSimulation) && (
+          {aiVisible && !aiModes && (
           <GatedButton
             variant="ghost"
             size="sm"
@@ -811,6 +859,40 @@ export function MessageComposer({
               <Sparkles className="h-4 w-4" />
             )}
           </GatedButton>
+          )}
+          {aiVisible && aiModes && (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              disabled={drafting || readOnly}
+              title={readOnly ? t("readOnlyTitle") : t("draftWithAI")}
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md p-0 text-muted-foreground hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {drafting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="border-border bg-popover">
+              <DropdownMenuLabel className="text-xs text-muted-foreground">AI drafts are reviewed before sending</DropdownMenuLabel>
+              {aiModes.reply_suggestion && (
+                <DropdownMenuItem onClick={() => void requestDraft({ mode: "reply_suggestion" })}>
+                  <Sparkles className="mr-2 h-4 w-4" />Suggest a reply
+                </DropdownMenuItem>
+              )}
+              {aiModes.rewrite && (
+                <DropdownMenuItem disabled={!text.trim()} onClick={() => void requestDraft({ mode: "rewrite", text })}>
+                  <Wand2 className="mr-2 h-4 w-4" />Improve my text
+                </DropdownMenuItem>
+              )}
+              {aiModes.translate && (
+                <>
+                  <DropdownMenuSeparator />
+                  {AI_LANGUAGES.map(([code, name]) => (
+                    <DropdownMenuItem key={code} disabled={!text.trim()} onClick={() => void requestDraft({ mode: "translate", text, language: code })}>
+                      <Languages className="mr-2 h-4 w-4" />Translate my text to {name}
+                    </DropdownMenuItem>
+                  ))}
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
           )}
           </div>
 

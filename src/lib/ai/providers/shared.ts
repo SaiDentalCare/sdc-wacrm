@@ -15,6 +15,8 @@ export interface ProviderArgs {
   timeoutMs: number
   /** Custom OpenAI-compatible base URL; omitted for native providers. */
   baseUrl?: string | null
+  /** Output token limit; defaults to MAX_OUTPUT_TOKENS (SDC 9G passes the approved limit). */
+  maxOutputTokens?: number
 }
 
 /**
@@ -92,6 +94,7 @@ export async function providerHttpError(
     // Surface an auth failure as 401 so the settings "Test key" button
     // can show "invalid key"; everything else is an upstream 502.
     status: code === 'invalid_key' ? 401 : 502,
+    providerStatus: status,
   })
 }
 

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { assertFeatureEnabled } from '@/lib/sdc/policy'
+import { unguardedAiBlocked } from '@/lib/sdc/ai-assist/config'
 import { kareOpsDashboardResponse } from '@/lib/sdc/http'
 import {
   getCurrentAccount,
@@ -92,6 +93,14 @@ export async function POST(request: Request) {
     }
     const model = typeof body.model === 'string' ? body.model.trim() : ''
     if (!model) return bad(t('ai.modelRequired'))
+    // SDC 9G: guarded drafts use an operator-approved OpenAI or Anthropic model only, and no embeddings.
+    const sdcGuarded = unguardedAiBlocked()
+    if (sdcGuarded && provider === 'openai_compatible') {
+      return bad('KareOps Connect supports an approved OpenAI or Anthropic model only.')
+    }
+    if (sdcGuarded && typeof body.embeddings_api_key === 'string' && body.embeddings_api_key.trim()) {
+      return bad('Embeddings are not used on KareOps Connect. Knowledge search stays on this server.')
+    }
 
     const baseUrlProvided = 'base_url' in body
     const requestedBaseUrl = typeof body.base_url === 'string' ? body.base_url.trim() : ''
@@ -173,7 +182,8 @@ export async function POST(request: Request) {
     }
 
     // Only spend a provider round-trip when the credentials that affect
-    // reachability actually changed. A save that just flips a toggle or
+    // reachability actually changed. SDC 9G: never on an SDC deployment, where
+    // the first guarded, budgeted draft is the only provider request. A save that just flips a toggle or
     // edits the system prompt on an existing, already-validated config
     // skips the call — no wasted token/latency on the account's key.
     const credentialsChanged =
@@ -183,7 +193,7 @@ export async function POST(request: Request) {
       model !== existing.model ||
       baseUrl !== (existing.base_url ?? null)
 
-    if (credentialsChanged) {
+    if (credentialsChanged && !sdcGuarded) {
       try {
         await validateAiCredentials({
           provider,

@@ -24,6 +24,8 @@ import {
 } from '@/lib/sdc/policy';
 import { generalAutomationEnabled, manualTestingMode, accountOutboundAvailability } from '@/lib/sdc/testing-mode';
 import { freeOnlyMode } from '@/lib/sdc/free-only';
+import { unguardedAiBlocked } from '@/lib/sdc/ai-assist/config';
+import { aiAssistAvailability } from '@/lib/sdc/ai-assist/readiness';
 
 const FIELDS = ['marketing_enabled', 'outbound_media_enabled', 'external_ai_enabled'] as const;
 
@@ -48,6 +50,8 @@ async function view(accountId: string) {
     },
     // Deployment locks (KAREOPS_AUTOMATED_MESSAGING + KAREOPS_GENERAL_AUTOMATION), independent of testing mode.
     automated_messaging: { enabled: generalAutomationEnabled() && !testing.enabled },
+    // SDC 9G: guarded AI draft features for the composer (the draft route re-checks budget and approval).
+    ai_assist: unguardedAiBlocked() ? await aiAssistAvailability(supabaseAdmin(), accountId) : null,
     effective: {
       marketing_enabled: effective.marketingEnabled,
       outbound_media_enabled: effective.outboundMediaEnabled,

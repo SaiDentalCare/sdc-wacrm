@@ -16,6 +16,9 @@ export interface GenerateArgs {
   systemPrompt: string
   /** Recent conversation turns, oldest first. */
   messages: ChatMessage[]
+  /** SDC 9G: bounded timeout and the approved output limit. Defaults keep upstream behaviour. */
+  timeoutMs?: number
+  maxOutputTokens?: number
 }
 
 /**
@@ -25,7 +28,7 @@ export interface GenerateArgs {
  */
 export async function generateReply(args: GenerateArgs): Promise<GenerateResult> {
   const { config, systemPrompt, messages } = args
-  const timeoutMs = aiRequestTimeoutMs()
+  const timeoutMs = args.timeoutMs ?? aiRequestTimeoutMs()
   const providerArgs = {
     apiKey: config.apiKey,
     model: config.model,
@@ -33,6 +36,7 @@ export async function generateReply(args: GenerateArgs): Promise<GenerateResult>
     messages,
     timeoutMs,
     baseUrl: config.baseUrl,
+    maxOutputTokens: args.maxOutputTokens,
   }
 
   let result: { text: string; usage: AiUsage | null }

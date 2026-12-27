@@ -39,6 +39,13 @@ Additive, idempotent SQL for the SDC integration branch. It lives outside
    `meta_flow` sender-budget features (the template ceiling applies to
    `automation_template`). Development only, after `sdc_007`. Validate with the
    same disposable-socket test as 7 and 8.
+11. `sdc_010_ai_budget.sql` — guarded AI drafts (Phase 9G): operator-approved
+   provider, model, prices, token limits and daily/monthly token and spend caps,
+   atomic reservations with release, unknown-outcome holds and operator
+   settlement, the account feature switches and emergency pause, and approved
+   clinic knowledge. Independent of the sender budget. Development only, after
+   the upstream AI migrations and `sdc_001`. Validate with
+   `SDC_TEST_PG_SOCKET=<private-disposable-socket> node --test supabase/sdc/ai-budget.test.mjs`.
 
 Re-run 2–6 (in order) after applying any new upstream migration, and after
 pulling a new version of this branch. Re-running also upgrades an older SDC

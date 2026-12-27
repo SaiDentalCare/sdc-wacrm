@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
-import { assertFeatureEnabled } from '@/lib/sdc/policy'
+import { assertFeatureEnabled, KareOpsPolicyError } from '@/lib/sdc/policy'
+import { unguardedAiBlocked, UNGUARDED_AI_MESSAGE } from '@/lib/sdc/ai-assist/config'
 import { kareOpsDashboardResponse } from '@/lib/sdc/http'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
@@ -29,6 +30,8 @@ const MAX_TURNS = 20
 export async function POST(request: Request) {
   try {
     const { supabase, accountId, userId } = await requireRole('agent')
+    // SDC 9G: no unbudgeted provider call on an SDC deployment (guarded inbox drafts only).
+    if (unguardedAiBlocked()) throw new KareOpsPolicyError('external_ai_disabled', UNGUARDED_AI_MESSAGE)
     // KareOps Connect (SDC W3): external AI follows clinic policy.
     await assertFeatureEnabled(accountId, 'externalAiEnabled')
 

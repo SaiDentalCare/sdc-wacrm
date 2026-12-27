@@ -3,6 +3,7 @@ import { decrypt } from '@/lib/whatsapp/encryption'
 import type { AiConfig } from './types'
 // KareOps Connect (SDC W3): no external AI call while the clinic policy forbids it.
 import { isFeatureEnabled } from '@/lib/sdc/policy'
+import { unguardedAiBlocked } from '@/lib/sdc/ai-assist/config'
 
 interface AiConfigRow {
   provider: 'openai' | 'anthropic' | 'openai_compatible'
@@ -62,7 +63,7 @@ export async function loadAiConfig(
   // a corrupt/undecryptable one should downgrade to lexical KB, not
   // take down draft/auto-reply, so decrypt failures are swallowed here.
   let embeddingsApiKey: string | null = null
-  if (row.embeddings_api_key) {
+  if (row.embeddings_api_key && !unguardedAiBlocked()) {
     try {
       embeddingsApiKey = decrypt(row.embeddings_api_key)
     } catch {
@@ -105,6 +106,8 @@ export async function loadEmbeddingsKey(
   accountId: string,
 ): Promise<{ key: string | null; corrupt: boolean }> {
   // Knowledge stays indexable lexically; no embeddings call leaves the server.
+  // SDC 9G: embeddings are never used on an SDC deployment (unbudgeted provider calls).
+  if (unguardedAiBlocked()) return { key: null, corrupt: false }
   if (!(await isFeatureEnabled(accountId, 'externalAiEnabled'))) return { key: null, corrupt: false }
   const { data, error } = await db
     .from('ai_configs')

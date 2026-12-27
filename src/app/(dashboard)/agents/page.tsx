@@ -7,6 +7,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { AiPlayground } from '@/components/agents/ai-playground';
 import { AiUsageCard } from '@/components/agents/ai-usage';
 import { AiConfig } from '@/components/settings/ai-config';
+import { SdcAiAssistPanel } from '@/components/sdc/ai-assist-panel';
 import { useAuth } from '@/hooks/use-auth';
 import { canEditSettings } from '@/lib/auth/roles';
 
@@ -75,6 +76,8 @@ export default function AgentsPage() {
           </TabsContent>
 
           <TabsContent value="setup" className="mt-4">
+            {/* KareOps Connect (SDC 9G): guarded drafts, budget and knowledge approvals. Renders only on SDC. */}
+            <SdcAiAssistPanel />
             <AiConfig />
           </TabsContent>
 

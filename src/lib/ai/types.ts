@@ -74,10 +74,13 @@ export interface GenerateResult {
 export class AiError extends Error {
   readonly code: string
   readonly status: number
-  constructor(message: string, opts: { code?: string; status?: number } = {}) {
+  /** HTTP status the provider answered with, when it answered (SDC 9G separates definite refusals from unknown outcomes). */
+  readonly providerStatus?: number
+  constructor(message: string, opts: { code?: string; status?: number; providerStatus?: number } = {}) {
     super(message)
     this.name = 'AiError'
     this.code = opts.code ?? 'ai_error'
     this.status = opts.status ?? 502
+    if (opts.providerStatus !== undefined) this.providerStatus = opts.providerStatus
   }
 }
