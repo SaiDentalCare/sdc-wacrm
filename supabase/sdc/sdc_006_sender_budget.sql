@@ -51,6 +51,19 @@ grant select on public.sdc_sender_budget_approvals, public.sdc_sender_budget_att
 
 -- Pending, timed-out and unacknowledged reservations count across period boundaries.
 -- Delivered attempts count at their signed delivery date, using the approved ceiling.
+--
+-- Re-applying this file once sdc_007 or later is installed keeps their definitions: these two functions are
+-- created only while the schema is still at the sdc_006 level (no template ceiling column), so a re-run can
+-- neither fail on the later usage shape nor downgrade a later reservation rule. Tables, indexes and grants
+-- above and below are idempotent and re-applied every time.
+do $sdc006$
+begin
+  if exists (select 1 from information_schema.columns where table_schema = 'public'
+               and table_name = 'sdc_sender_budget_approvals' and column_name = 'template_ceiling_micros') then
+    raise notice 'sdc_006: sender budget functions are superseded by a later migration; kept unchanged';
+    return;
+  end if;
+  execute $fn$
 create or replace function public.sdc_sender_budget_usage(p_phone text, p_account uuid)
 returns table (daily_used bigint, monthly_used bigint, unresolved bigint, attempts bigint,
                daily_limit bigint, monthly_limit bigint, enabled boolean, expires_at timestamptz, features text[],
@@ -68,8 +81,9 @@ as $$
          a.delivered_at >= date_trunc('month', now() at time zone 'Asia/Kolkata') at time zone 'Asia/Kolkata')
   where p.phone_number_id = p_phone and p.account_id = p_account
   group by p.phone_number_id;
-$$;
-
+$$
+$fn$;
+  execute $fn$
 create or replace function public.sdc_reserve_sender_budget(
   p_phone text, p_waba text, p_account uuid, p_key text, p_feature text
 ) returns uuid language plpgsql security definer set search_path = ''
@@ -100,7 +114,9 @@ begin
     on conflict (phone_number_id, request_key) do nothing returning id into v_id;
   return v_id;
 end;
-$$;
+$$
+$fn$;
+end $sdc006$;
 
 create or replace function public.sdc_observe_sender_delivery(
   p_id uuid, p_phone text, p_account uuid, p_message text, p_delivered_at timestamptz,

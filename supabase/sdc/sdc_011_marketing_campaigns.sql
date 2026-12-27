@@ -170,7 +170,10 @@ create table if not exists public.sdc_campaigns (
   status text not null default 'draft' check (status in
     ('draft', 'approved', 'scheduled', 'running', 'paused', 'completed', 'cancelled')),
   revision integer not null default 1 check (revision between 1 and 100000),
-  template_name text not null check (template_name ~ '^[a-z0-9_]{1,512}$'),
+  -- Meta template names: 1-512 of a-z, 0-9 and _. PostgreSQL regexes allow at most 255 repetitions, so the
+  -- length is a separate bound.
+  template_name text not null constraint sdc_campaigns_template_name
+    check (template_name ~ '^[a-z0-9_]+$' and char_length(template_name) <= 512),
   template_language text not null check (template_language ~ '^[a-z]{2,3}(_[A-Z]{2})?$'),
   template_content_hash text check (template_content_hash is null or template_content_hash ~ '^[a-f0-9]{64}$'),
   variables jsonb not null default '[]'::jsonb check (jsonb_typeof(variables) = 'array' and jsonb_array_length(variables) <= 10),
@@ -213,6 +216,12 @@ create table if not exists public.sdc_campaigns (
     (unit_micros > 0 and sender_phone_number_id is not null and rate_card_ref is not null)),
   constraint sdc_campaigns_schedule check (status <> 'scheduled' or scheduled_at is not null)
 );
+-- A database created from an earlier draft of this file has the unusable `{1,512}` check (every insert fails
+-- with "invalid repetition count"): replace it with the bound above on every run.
+alter table public.sdc_campaigns
+  drop constraint if exists sdc_campaigns_template_name_check,
+  drop constraint if exists sdc_campaigns_template_name,
+  add constraint sdc_campaigns_template_name check (template_name ~ '^[a-z0-9_]+$' and char_length(template_name) <= 512);
 create index if not exists sdc_campaigns_due on public.sdc_campaigns (status, scheduled_at)
   where status in ('scheduled', 'running');
 create index if not exists sdc_campaigns_account on public.sdc_campaigns (account_id, created_at desc);

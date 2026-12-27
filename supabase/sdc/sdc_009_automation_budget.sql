@@ -8,28 +8,35 @@
 --   meta_flow            an in-window WhatsApp Flow message, from the inbox or a workflow (service ceiling)
 begin;
 
-do $$
+-- Re-applying this file once sdc_011 is installed keeps sdc_011's definitions: the feature checks and the
+-- reservation function are replaced only below the sdc_011 level (no marketing ceiling column). A re-run can
+-- therefore never drop the marketing feature or restore the generic marketing reservation that sdc_011 refuses.
+do $sdc009$
 declare c record;
 begin
+  if exists (select 1 from information_schema.columns where table_schema = 'public'
+               and table_name = 'sdc_sender_budget_approvals' and column_name = 'marketing_ceiling_micros') then
+    raise notice 'sdc_009: feature checks and the reservation function are superseded by sdc_011; kept unchanged';
+    return;
+  end if;
   for c in select conname, conrelid::regclass::text as rel from pg_constraint
     where contype = 'c' and conrelid in ('public.sdc_sender_budget_approvals'::regclass, 'public.sdc_sender_budget_attempts'::regclass)
       and pg_get_constraintdef(oid) ~ 'manual_media'
   loop
     execute format('alter table %s drop constraint %I', c.rel, c.conname);
   end loop;
-end $$;
 
-alter table public.sdc_sender_budget_approvals
-  add constraint sdc_sender_budget_features check (
-    features <@ array['manual_text','manual_media','utility_template','welcome','reminder',
-                      'automation','automation_template','meta_flow']::text[]
-    and array_position(features, null) is null);
+  alter table public.sdc_sender_budget_approvals
+    add constraint sdc_sender_budget_features check (
+      features <@ array['manual_text','manual_media','utility_template','welcome','reminder',
+                        'automation','automation_template','meta_flow']::text[]
+      and array_position(features, null) is null);
 
-alter table public.sdc_sender_budget_attempts
-  add constraint sdc_sender_budget_attempt_feature check (
-    feature in ('manual_text','manual_media','utility_template','welcome','reminder',
-                'automation','automation_template','meta_flow'));
-
+  alter table public.sdc_sender_budget_attempts
+    add constraint sdc_sender_budget_attempt_feature check (
+      feature in ('manual_text','manual_media','utility_template','welcome','reminder',
+                  'automation','automation_template','meta_flow'));
+  execute $fn$
 create or replace function public.sdc_reserve_sender_budget(
   p_phone text, p_waba text, p_account uuid, p_key text, p_feature text
 ) returns uuid language plpgsql security definer set search_path = ''
@@ -64,7 +71,9 @@ begin
     on conflict (phone_number_id, request_key) do nothing returning id into v_id;
   return v_id;
 end;
-$$;
+$$
+$fn$;
+end $sdc009$;
 
 revoke all on function public.sdc_reserve_sender_budget(text, text, uuid, text, text) from public, anon, authenticated;
 grant execute on function public.sdc_reserve_sender_budget(text, text, uuid, text, text) to service_role;

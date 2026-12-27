@@ -18,29 +18,45 @@ alter table public.sdc_sender_budget_attempts
   add column if not exists settled_at timestamptz,
   add column if not exists settlement_ref text;
 
+-- Re-applying this file once a later migration is installed keeps the later definitions: the feature checks
+-- and the reservation function are replaced only below the sdc_009 level (no meta_flow feature), and the
+-- usage function only below the sdc_011 level (no marketing ceiling column). A re-run can therefore never
+-- narrow a later feature list or downgrade a later reservation rule. Everything else here is idempotent.
+create temporary table sdc_007_level on commit drop as
+select exists (select 1 from pg_constraint where conrelid = 'public.sdc_sender_budget_approvals'::regclass
+                 and conname = 'sdc_sender_budget_features' and pg_get_constraintdef(oid) ~ 'meta_flow') as at_009,
+       exists (select 1 from information_schema.columns where table_schema = 'public'
+                 and table_name = 'sdc_sender_budget_approvals' and column_name = 'marketing_ceiling_micros') as at_011;
+
 -- Replace the sdc_006 feature checks (and this file's own, on a re-run) with the extended feature list.
 do $$
 declare c record;
 begin
+  if (select at_009 from sdc_007_level) then
+    raise notice 'sdc_007: feature checks are superseded by a later migration; kept unchanged';
+    return;
+  end if;
   for c in select conname, conrelid::regclass::text as rel from pg_constraint
     where contype = 'c' and conrelid in ('public.sdc_sender_budget_approvals'::regclass, 'public.sdc_sender_budget_attempts'::regclass)
       and pg_get_constraintdef(oid) ~ 'manual_media'
   loop
     execute format('alter table %s drop constraint %I', c.rel, c.conname);
   end loop;
+  alter table public.sdc_sender_budget_approvals
+    add constraint sdc_sender_budget_features check (
+      features <@ array['manual_text','manual_media','utility_template','welcome','reminder']::text[]
+      and array_position(features, null) is null);
+  alter table public.sdc_sender_budget_attempts
+    add constraint sdc_sender_budget_attempt_feature check (
+      feature in ('manual_text','manual_media','utility_template','welcome','reminder'));
 end $$;
 
 alter table public.sdc_sender_budget_approvals
-  add constraint sdc_sender_budget_features check (
-    features <@ array['manual_text','manual_media','utility_template','welcome','reminder']::text[]
-    and array_position(features, null) is null),
   drop constraint if exists sdc_sender_budget_template_ceiling,
   add constraint sdc_sender_budget_template_ceiling check (
     template_ceiling_micros is null or template_ceiling_micros between 1 and daily_micros);
 
 alter table public.sdc_sender_budget_attempts
-  add constraint sdc_sender_budget_attempt_feature check (
-    feature in ('manual_text','manual_media','utility_template','welcome','reminder')),
   drop constraint if exists sdc_sender_budget_attempt_release,
   add constraint sdc_sender_budget_attempt_release check (
     (released_at is null and release_reason is null) or
@@ -55,7 +71,14 @@ alter table public.sdc_sender_budget_attempts
 -- The usage view changes shape (template ceiling), so it is recreated with its grant.
 -- Released attempts never count. A settled attempt counts its settled amount on its settlement date unless
 -- it was delivered; every other attempt counts the full reserved ceiling.
-drop function if exists public.sdc_sender_budget_usage(text, uuid);
+do $sdc007$
+begin
+  if (select at_011 from sdc_007_level) then
+    raise notice 'sdc_007: the usage function is superseded by sdc_011; kept unchanged';
+    return;
+  end if;
+  drop function if exists public.sdc_sender_budget_usage(text, uuid);
+  execute $fn$
 create function public.sdc_sender_budget_usage(p_phone text, p_account uuid)
 returns table (daily_used bigint, monthly_used bigint, unresolved bigint, attempts bigint,
                daily_limit bigint, monthly_limit bigint, enabled boolean, expires_at timestamptz, features text[],
@@ -74,10 +97,19 @@ as $$
          coalesce(a.delivered_at, a.settled_at) >= date_trunc('month', now() at time zone 'Asia/Kolkata') at time zone 'Asia/Kolkata')
   where p.phone_number_id = p_phone and p.account_id = p_account
   group by p.phone_number_id;
-$$;
+$$
+$fn$;
+end $sdc007$;
 
 -- Templates (manual utility and reminders) reserve the separate template ceiling; a sender without one
 -- approved cannot reserve them. Text features, including the in-window welcome, keep the service ceiling.
+do $sdc007$
+begin
+  if (select at_009 from sdc_007_level) then
+    raise notice 'sdc_007: the reservation function is superseded by a later migration; kept unchanged';
+    return;
+  end if;
+  execute $fn$
 create or replace function public.sdc_reserve_sender_budget(
   p_phone text, p_waba text, p_account uuid, p_key text, p_feature text
 ) returns uuid language plpgsql security definer set search_path = ''
@@ -112,7 +144,9 @@ begin
     on conflict (phone_number_id, request_key) do nothing returning id into v_id;
   return v_id;
 end;
-$$;
+$$
+$fn$;
+end $sdc007$;
 
 -- Meta answered 2xx with a message id: links the attempt for reconciliation. The hold is unchanged.
 create or replace function public.sdc_accept_sender_attempt(p_id uuid, p_phone text, p_account uuid, p_message text)

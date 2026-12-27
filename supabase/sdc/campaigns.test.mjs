@@ -30,7 +30,7 @@ async function psql(...args) {
 const sql = (statement) => psql('-c', statement)
 const asService = (statement) => sql(`set role service_role; ${statement}`).then((out) => out.split('\n').slice(1).join('\n'))
 
-const marketing = (who, status, source, at, evidence = null, acct = account) => asService(`select status || '|' || applied from
+const marketing = (who, status, source, at, evidence = null, acct = account) => asService(`select status, applied from
   public.sdc_set_marketing_consent('${acct}','${who}','${status}','${source}',${at},
   ${evidence ? `'${evidence[0]}','${evidence[1]}','${evidence[2]}'` : 'null,null,null'},'synthetic')`)
 const hold = (id, micros, unit, acct = account) =>
@@ -50,11 +50,13 @@ async function campaign(n, { eligible = 3, unit = M, execution = 'live', status 
       ${live ? "'synthetic-rate-card'" : 'null'},${live ? "'901'" : 'null'})`)
   return campaignId(n)
 }
-/** Recipients of a campaign, already claimed (`sending`) by a dispatcher. Returns their request keys. */
+/** New recipients of a campaign, already claimed (`sending`) by a dispatcher. Returns only their request keys. */
 async function recipients(id, count, state = 'sending', acct = account) {
-  await sql(`insert into public.sdc_campaign_recipients (id, campaign_id, account_id, revision, contact_id, phone_hash, state, request_key)
-    select r, '${id}', '${acct}', 1, null, repeat('a', 64), '${state}', 'sdcm:${id}:' || r from (select gen_random_uuid() as r from generate_series(1, ${count})) s`)
-  return (await sql(`select request_key from public.sdc_campaign_recipients where campaign_id = '${id}' and state = '${state}' order by request_key`)).split('\n')
+  return (await sql(`with added as (
+      insert into public.sdc_campaign_recipients (id, campaign_id, account_id, revision, contact_id, phone_hash, state, request_key)
+      select r, '${id}', '${acct}', 1, null, repeat('a', 64), '${state}', 'sdcm:${id}:' || r from (select gen_random_uuid() as r from generate_series(1, ${count})) s
+      returning request_key)
+    select request_key from added order by request_key`)).split('\n')
 }
 
 test('sdc_011: least privilege, marketing consent ordering and STOP', { skip: !socket }, async () => {
@@ -198,4 +200,47 @@ test('sdc_011: constraints bind keys, approvals and the marketing feature', { sk
     /sdc_sender_budget_marketing_campaign/)
   await assert.rejects(sql(`update public.sdc_sender_budget_approvals set features = array['marketing_template','broadcast'] where phone_number_id = '901'`),
     /sdc_sender_budget_features/)
+  // Template names: 1-512 of a-z, 0-9 and _ (PostgreSQL caps regex repetition at 255, so the length is separate).
+  await sql(`update public.sdc_campaigns set template_name = '${'a_1'.repeat(170)}aa' where id = '${id}'`)
+  assert.equal(await sql(`select char_length(template_name) from public.sdc_campaigns where id = '${id}'`), '512')
+  for (const bad of ['a'.repeat(513), 'Spring_Offer', 'spring-offer', '']) {
+    await assert.rejects(sql(`update public.sdc_campaigns set template_name = '${bad}' where id = '${id}'`), /sdc_campaigns_template_name/, bad.slice(0, 20))
+  }
+})
+
+test('sdc_011: cancelling a campaign releases its unconsumed hold for every other sender use', { skip: !socket }, async () => {
+  await sql(`insert into public.sdc_sender_budget_approvals
+    (phone_number_id, waba_id, account_id, enabled, approval_ref, approved_by, rate_card_ref, expires_at, daily_micros, monthly_micros,
+     service_ceiling_micros, features, marketing_ceiling_micros, marketing_campaign_micros)
+    values ('905','101','${account}',true,'approved-synthetic','operator','synthetic-rate-card',now() + interval '1 day',
+      ${5 * M},${10 * M},${M},array['manual_text','marketing_template'],${M},${4 * M})`)
+  const id = campaignId(10)
+  await sql(`insert into public.sdc_campaigns (id, account_id, name, status, template_name, template_language, template_content_hash,
+      execution, approved_revision, approval_hash, audience_hash, approved_by, approved_at, eligible_count, unit_micros, max_spend_micros,
+      rate_card_ref, sender_phone_number_id)
+    values ('${id}','${account}','Synthetic offer 10','approved','spring_offer','en','${'a'.repeat(64)}','live',1,
+      '${'b'.repeat(64)}','${'c'.repeat(64)}','${user}',now(),3,${M},${3 * M},'synthetic-rate-card','905')`)
+  const at905 = (columns) => sql(`select ${columns} from public.sdc_sender_budget_usage('905','${account}')`)
+  const release = (reason, acct = account) => asService(`select public.sdc_release_campaign_hold('${id}','${acct}','${reason}')`)
+  const send905 = (key) => asService(`select public.sdc_reserve_campaign_send('905','101','${account}','${key}','${id}')`)
+  const manual905 = (key) => asService(`select public.sdc_reserve_sender_budget('905','101','${account}','${key}','manual_text')`)
+  assert.equal(await asService(`select public.sdc_reserve_campaign_hold('905','101','${account}','${id}',${3 * M},${M})`), 't')
+  assert.equal(await at905('daily_used,campaign_held'), `${3 * M}|${3 * M}`)
+  await sql(`update public.sdc_campaigns set status = 'running', started_at = now() where id = '${id}'`)
+  const keys = await recipients(id, 3)
+  assert.ok(await send905(keys[0]))
+  assert.equal(await at905('daily_used,campaign_held'), `${3 * M}|${2 * M}`)
+
+  await sql(`update public.sdc_campaigns set status = 'cancelled', cancelled_at = now(), end_reason = 'cancelled' where id = '${id}'`)
+  assert.equal(await send905(keys[1]), '', 'a cancelled campaign converts nothing more')
+  assert.equal(await release('cancelled', otherAccount), 'f', 'another account cannot release the hold')
+  assert.equal(await release('cancelled'), 't')
+  assert.equal(await release('cancelled'), 'f', 'released once')
+  assert.equal(await sql(`select release_reason from public.sdc_campaign_budget_holds where campaign_id = '${id}'`), 'cancelled')
+  // The submitted attempt keeps its own hold until settlement; the rest is free for manual sends again.
+  assert.equal(await at905('daily_used,campaign_held'), `${M}|0`)
+  const manual = await Promise.all(Array.from({ length: 6 }, (_, i) => manual905(`k-after-cancel-${i}`)))
+  assert.equal(manual.filter(Boolean).length, 4)
+  await sql(`update public.sdc_campaigns set status = 'running' where id = '${id}'`)
+  assert.equal(await send905(keys[2]), '', 'a released hold is never reused, even if the row is set running again')
 })

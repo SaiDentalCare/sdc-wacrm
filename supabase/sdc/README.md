@@ -56,30 +56,70 @@ Additive, idempotent SQL for the SDC integration branch. It lives outside
    campaign sends go through `sdc_reserve_campaign_send` only. Service role
    only. Development only, after `sdc_006`–`sdc_009`.
 
-### PostgreSQL verification (Batch 05)
+### PostgreSQL verification
 
-`sdc_006`–`sdc_011` have **not** been executed against PostgreSQL yet: this
-machine has only the libpq client tools and no Docker daemon. The tests exist
-and skip without a socket. On a machine with PostgreSQL 15+ server binaries
-(nothing here touches a Supabase project or reads an environment file):
+Run before any hosted project is touched (PostgreSQL 15+ server binaries;
+nothing here touches a Supabase project or reads an environment file):
 
 ```sh
 brew install postgresql@17                      # one-time; or the distro's postgresql server package
-PATH="$(brew --prefix postgresql@17)/bin:$PATH" supabase/sdc/run-pg-tests.sh
+PATH="$(brew --prefix postgresql@17)/bin:$PATH" bash supabase/sdc/run-pg-tests.sh
 ```
 
 `run-pg-tests.sh` creates a fresh `initdb` cluster per test file on a private
 Unix socket (no TCP), applies `pg-bootstrap.sql` (stub Supabase roles and
-upstream tables, **tests only**), runs `migrations.test.mjs` (every migration
-except `sdc_004`, in order, twice), `sender-budget.test.mjs`,
-`ai-budget.test.mjs` and `campaigns.test.mjs` (privileges, holds, reservations,
-concurrency), and deletes the cluster. Pass a name fragment to run one file
-(`run-pg-tests.sh campaigns`). `sdc_004` still needs the real Supabase schema
-(the local stack below).
+upstream tables, **tests only**), runs the four test files and deletes the
+cluster. Pass a name fragment to run one file (`run-pg-tests.sh campaigns`).
+`sdc_004` still needs the real Supabase schema (the local stack below).
 
-Re-run 2–6 (in order) after applying any new upstream migration, and after
-pulling a new version of this branch. Re-running also upgrades an older SDC
-schema: `sdc_002` adds the opt-in evidence columns and constraint and
+Batch 05A result on PostgreSQL 17, three consecutive runs: **10 passed, 0
+failed, 0 skipped** (`migrations` 1, `sender-budget` 4, `ai-budget` 1,
+`campaigns` 4). They verify:
+
+- a fresh install of `sdc_001`–`sdc_011` (except `sdc_004`), a second full
+  pass, and `sdc_006`, `sdc_007` and `sdc_009` re-applied alone, each leaving
+  every `sdc_` function and budget constraint byte-identical;
+- no `sdc_` function executable by `anon` or `authenticated`, no API role table
+  access, RLS on every SDC table;
+- every RPC the application calls exists once, with exactly the argument
+  names the code passes, executable by `service_role`;
+- a sequential upgrade: `sdc_011` applied on live `sdc_006`–`sdc_009` data keeps
+  every usage figure, hold and unknown outcome;
+- atomic, concurrent and duplicate-key reservations, daily and monthly caps,
+  the IST day boundary, unknown-outcome holds and operator settlement;
+- campaign holds sharing the sender budget, and cancellation releasing the
+  unconsumed hold;
+- marketing consent ordering and STOP, and key, approval, feature and template-name
+  constraints, with valid, invalid and oversized values.
+
+Fixed in Batch 05A (before this, 2 of 8 passed):
+
+- **Re-application downgrade.** `sdc_006`, `sdc_007` and `sdc_009` redefined
+  `sdc_sender_budget_usage` and `sdc_reserve_sender_budget` unconditionally.
+  The second pass failed (`sdc_006` cannot change the usage return type), and
+  re-running `sdc_009` alone would have restored generic marketing
+  reservations after `sdc_011`. Each superseded definition now runs only
+  when no later migration is present: it is detected by the
+  `template_ceiling_micros` column (`sdc_007`), the `meta_flow` feature
+  (`sdc_009`) or the `marketing_ceiling_micros` column (`sdc_011`). There is no
+  `DROP … CASCADE`, and grants and the final API are unchanged.
+- **Template-name constraint.** `sdc_011` used `{1,512}`, which PostgreSQL
+  regular expressions reject (repetition limit 255). It is now
+  `^[a-z0-9_]+$` with `char_length(template_name) <= 512`, and re-applying
+  replaces the earlier constraint.
+- **Test fixtures only.** `tpl-0` and `flow-1` broke the 8–250 character
+  request-key check. Every application key (the 8–200 character
+  `Idempotency-Key`, `sdcm:`, `sdca:` and `uif:` keys) already complies, so the
+  constraint is unchanged and now also has rejection tests. A boolean
+  concatenation in a consent helper, and a recipient helper returning stale
+  keys, were corrected without weakening an assertion.
+
+**Re-application.** Re-run 2–12 in order after any upstream migration or new
+branch version. Re-running a single earlier file is also safe: it never
+replaces a later definition. Deploy the matching application version at the
+same time.
+
+Re-running also upgrades an older SDC schema: `sdc_002` adds the opt-in evidence columns and constraint and
 replaces the 7-argument `sdc_set_contact_consent` with the 11-argument one.
 Deploy the matching application version at the same time: the new code
 calls the 11-argument function.

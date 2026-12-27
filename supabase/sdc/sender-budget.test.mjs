@@ -12,6 +12,9 @@ const port = process.env.SDC_TEST_PG_PORT ?? '54219'
 const migration = fileURLToPath(new URL('./sdc_006_sender_budget.sql', import.meta.url))
 const templateMigration = fileURLToPath(new URL('./sdc_007_template_budget.sql', import.meta.url))
 const automationMigration = fileURLToPath(new URL('./sdc_009_automation_budget.sql', import.meta.url))
+const bootstrap = fileURLToPath(new URL('./pg-bootstrap.sql', import.meta.url))
+const consentMigration = fileURLToPath(new URL('./sdc_002_contact_consent.sql', import.meta.url))
+const campaignMigration = fileURLToPath(new URL('./sdc_011_marketing_campaigns.sql', import.meta.url))
 const account = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const otherAccount = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
@@ -90,9 +93,12 @@ test('sdc_007: template ceilings, definite-refusal release, acceptance and opera
   assert.equal(await reserve('912', 'rem-no-ceiling', 'reminder'), '')
   assert.ok(await reserve('912', 'text-service-ceiling', 'manual_text'))
   // Concurrent template submissions never exceed the daily cap: two ceilings of 1.15 fit in 3.00.
-  const templates = (await Promise.all(Array.from({ length: 6 }, (_, index) => reserve('911', `tpl-${index}`, index % 2 ? 'reminder' : 'utility_template')))).filter(Boolean)
+  const templates = (await Promise.all(Array.from({ length: 6 }, (_, index) => reserve('911', `tpl-race-${index}`, index % 2 ? 'reminder' : 'utility_template')))).filter(Boolean)
   assert.equal(templates.length, 2)
   assert.equal(await sql(`select daily_used,template_ceiling from public.sdc_sender_budget_usage('911','${account}')`), '2300000|1150000')
+  // The request key bounds stay enforced: 8 to 250 characters (every application key is 8 to 200).
+  await assert.rejects(reserve('911', 'short', 'manual_text'), /sdc_sender_budget_attempts_request_key_check/)
+  await assert.rejects(reserve('911', 'k'.repeat(251), 'manual_text'), /sdc_sender_budget_attempts_request_key_check/)
   const welcome = await reserve('911', 'welcome-1', 'welcome')
   assert.ok(welcome)
   assert.equal(await sql(`select reserved_micros from public.sdc_sender_budget_attempts where id='${welcome}'`), '100000')
@@ -119,6 +125,16 @@ test('sdc_007: template ceilings, definite-refusal release, acceptance and opera
   assert.equal(await sql(`select public.sdc_settle_sender_attempt('${templates[0]}',0,'meta-invoice-2026-12')`), 'f', 'a released hold is never settled')
   assert.equal(await sql(`select daily_used,unresolved from public.sdc_sender_budget_usage('911','${account}')`), '2170000|2')
   await assert.rejects(sql(`set role anon; select public.sdc_accept_sender_attempt('${welcome}','911','${account}','wamid.x')`), /permission denied/)
+
+  // Daily boundary (Asia/Kolkata): a delivery signed one second before today's midnight leaves today's usage
+  // and stops being unresolved; it leaves this month's usage only when today is the 1st.
+  const firstOfMonth = (await sql(`select extract(day from now() at time zone 'Asia/Kolkata') = 1`)) === 't'
+  await sql(`update public.sdc_sender_budget_attempts set accepted_at = now(), meta_message_id = 'wamid.welcome',
+    delivered_at = (date_trunc('day', now() at time zone 'Asia/Kolkata') - interval '1 second') at time zone 'Asia/Kolkata',
+    reserved_at = (date_trunc('day', now() at time zone 'Asia/Kolkata') - interval '2 seconds') at time zone 'Asia/Kolkata'
+    where id = '${welcome}'`)
+  assert.equal(await sql(`select daily_used,monthly_used,unresolved from public.sdc_sender_budget_usage('911','${account}')`),
+    `2070000|${firstOfMonth ? 2070000 : 2170000}|1`)
 })
 
 // Runs after the sdc_007 test above, on the same disposable server.
@@ -136,12 +152,39 @@ test('sdc_009: workflow and Meta Flow features keep their own ceilings and every
   // automation_template uses the template ceiling and is refused without one.
   assert.equal(await reserve('922', 'auto-tpl-no-ceiling', 'automation_template'), '')
   assert.ok(await reserve('922', 'auto-text-service', 'automation'))
-  const flow = await reserve('921', 'flow-1', 'meta_flow')
+  const flow = await reserve('921', 'flow-key-1', 'meta_flow')
   assert.ok(flow)
   assert.equal(await sql(`select reserved_micros from public.sdc_sender_budget_attempts where id='${flow}'`), '100000')
   // Concurrent automation templates never exceed the daily cap: 0.10 + two ceilings of 1.15 fit in 2.50.
   const templates = (await Promise.all(Array.from({ length: 5 }, (_, index) => reserve('921', `auto-tpl-${index}`, 'automation_template')))).filter(Boolean)
   assert.equal(templates.length, 2)
-  assert.equal(await reserve('921', 'flow-1', 'meta_flow'), '', 'a request key reserves at most once')
+  assert.equal(await reserve('921', 'flow-key-1', 'meta_flow'), '', 'a request key reserves at most once')
   await assert.rejects(sql(`set role anon; select public.sdc_reserve_sender_budget('921','101','${account}','anon-key-009','meta_flow');`), /permission denied/)
+})
+
+// Runs after the sdc_009 test above: the same database, with its live attempts, upgraded to sdc_011.
+test('sequential upgrade: sdc_011 on live sdc_006–sdc_009 data keeps every hold and rule', { skip: !socket }, async () => {
+  const usageAll = () => sql(`select string_agg(p.phone_number_id || ':' || u.daily_used || ':' || u.monthly_used || ':' || u.unresolved, ','
+    order by p.phone_number_id) from public.sdc_sender_budget_approvals p, lateral public.sdc_sender_budget_usage(p.phone_number_id, p.account_id) u`)
+  const before = await usageAll()
+  const attempts = await sql('select count(*), sum(reserved_micros) from public.sdc_sender_budget_attempts')
+  const unknown = await sql(`select id from public.sdc_sender_budget_attempts where request_key = 'tpl-unknown'`)
+  await psql('-f', bootstrap)
+  await psql('-f', consentMigration)
+  await psql('-f', campaignMigration)
+  assert.equal(await usageAll(), before, 'usage of every sender is unchanged by the upgrade')
+  assert.equal(await sql('select count(*), sum(reserved_micros) from public.sdc_sender_budget_attempts'), attempts)
+  assert.equal(await sql(`select campaign_held from public.sdc_sender_budget_usage('921','${account}')`), '0')
+  // Earlier features keep their ceilings; marketing is refused on the generic path even when approved.
+  await sql(`update public.sdc_sender_budget_approvals set features = features || '{marketing_template}', marketing_ceiling_micros = 100000
+    where phone_number_id = '921'`)
+  assert.equal(await reserve('921', 'upgrade-generic-marketing', 'marketing_template'), '')
+  const flow = await reserve('921', 'upgrade-flow-key', 'meta_flow')
+  assert.ok(flow)
+  assert.equal(await sql(`select reserved_micros, campaign_id is null from public.sdc_sender_budget_attempts where id = '${flow}'`), '100000|t')
+  // The unknown outcome recorded before the upgrade is still held, never released, and settles once.
+  const release = (id) => sql(`set role service_role; select public.sdc_release_sender_attempt('${id}','911','${account}')`).then((out) => out.split('\n').at(1))
+  assert.equal(await release(unknown), 'f')
+  assert.equal(await sql(`select public.sdc_settle_sender_attempt('${unknown}', 500000, 'meta-invoice-2026-12-upgrade')`), 't')
+  assert.equal(await sql(`select public.sdc_settle_sender_attempt('${unknown}', 400000, 'meta-invoice-2026-12-upgrade')`), 'f')
 })
