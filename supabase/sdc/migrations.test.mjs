@@ -55,12 +55,28 @@ function applicationRpcCalls() {
   walk(root)
   return calls
 }
-const fingerprint = () => sql(`select md5(string_agg(def, '|' order by def)) from (
-  select pg_get_functiondef(p.oid) as def from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+// The whole accumulated SDC surface: every sdc_ function (with its grants), and every sdc_ table's columns,
+// constraints, indexes, triggers, row-security flags, policies and grants (grant entries sorted: a revoke and
+// re-grant of the same privileges only reorders them).
+const fingerprint = () => sql(`with t as (select c.oid, c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind = 'r' and c.relname like 'sdc\\_%')
+  select count(*) || ':' || md5(string_agg(def, '|' order by def)) from (
+  select pg_get_functiondef(p.oid) || coalesce((select string_agg(x::text, ',' order by x::text) from unnest(p.proacl) x), '') as def from pg_proc p join pg_namespace n on n.oid = p.pronamespace
    where n.nspname = 'public' and p.proname like 'sdc\\_%'
   union all
-  select conrelid::regclass || ':' || conname || ':' || pg_get_constraintdef(oid) from pg_constraint
-   where conrelid in ('public.sdc_sender_budget_approvals'::regclass, 'public.sdc_sender_budget_attempts'::regclass)) d`)
+  select t.relname || ':' || conname || ':' || pg_get_constraintdef(k.oid) from pg_constraint k join t on t.oid = k.conrelid
+  union all
+  select indexdef from pg_indexes where schemaname = 'public' and tablename in (select relname from t)
+  union all
+  select t.relname || ':' || pg_get_triggerdef(g.oid) from pg_trigger g join t on t.oid = g.tgrelid where not g.tgisinternal
+  union all
+  select relname || ':' || relrowsecurity || ':' || relforcerowsecurity || ':' || coalesce((select string_agg(x::text, ',' order by x::text) from unnest(relacl) x), '') from pg_class where oid in (select oid from t)
+  union all
+  select tablename || ':' || policyname || ':' || cmd || ':' || roles::text || ':' || coalesce(qual, '') || ':' || coalesce(with_check, '')
+    from pg_policies where schemaname = 'public' and tablename in (select relname from t)
+  union all
+  select table_name || '.' || column_name || ':' || data_type || ':' || is_nullable || ':' || coalesce(column_default, '')
+    from information_schema.columns where table_schema = 'public' and table_name in (select relname from t)) d`)
 
 test('sdc_001–sdc_011 apply in order, re-apply cleanly and leave no API role with table access', { skip: !socket }, async () => {
   assert.match(socket, /^\/(?:private\/)?tmp\/sdc8e-pg\.[A-Za-z0-9]+$/)
@@ -68,14 +84,19 @@ test('sdc_001–sdc_011 apply in order, re-apply cleanly and leave no API role w
   assert.equal(statSync(`${socket}/.s.PGSQL.${port}`).isSocket(), true)
   assert.equal(await sql("select coalesce(to_regclass('public.sdc_send_reservations')::text, 'fresh')"), 'fresh')
   await psql('-f', file('pg-bootstrap.sql'))
+  let applied = ''
   for (const round of [1, 2]) {
     for (const name of ORDER) {
       await psql('-f', file(name)).catch((err) => { throw new Error(`${name} failed on run ${round}: ${err.stderr ?? err.message}`) })
     }
+    // A second full pass is a no-op: no earlier file removes or relaxes what a later file created on the first.
+    if (round === 1) applied = await fingerprint()
+    else assert.equal(await fingerprint(), applied, 're-applying the whole order changed the SDC surface')
   }
   // Each new table is closed to the anonymous and signed-in API roles.
   const tables = ['sdc_sender_budget_approvals', 'sdc_sender_budget_attempts', 'sdc_ai_budget_approvals', 'sdc_ai_budget_attempts',
-    'sdc_ai_assist_settings', 'sdc_ai_knowledge_approvals', 'sdc_workflow_runs', 'sdc_marketing_consent', 'sdc_marketing_consent_events',
+    'sdc_ai_assist_settings', 'sdc_ai_knowledge_approvals', 'sdc_workflow_versions', 'sdc_workflow_controls',
+    'sdc_workflow_events', 'sdc_workflow_runs', 'sdc_meta_flow_definitions', 'sdc_meta_flow_sessions', 'sdc_meta_flow_responses', 'sdc_marketing_consent', 'sdc_marketing_consent_events',
     'sdc_campaign_settings', 'sdc_campaigns', 'sdc_campaign_recipients', 'sdc_campaign_budget_holds']
   for (const table of tables) {
     for (const role of ['anon', 'authenticated']) {
@@ -90,11 +111,12 @@ test('sdc_001–sdc_011 apply in order, re-apply cleanly and leave no API role w
   // The final sender-budget function shape is the sdc_011 one.
   assert.match(await sql("select pg_get_function_result('public.sdc_sender_budget_usage(text, uuid)'::regprocedure)"), /campaign_held bigint/)
 
-  // Re-applying an earlier budget file on its own never downgrades a later one: every sdc_ function and every
-  // sender-budget constraint is byte-identical afterwards (sdc_007 and sdc_009 would otherwise restore their
-  // narrower feature lists, and sdc_009 the generic marketing reservation that sdc_011 refuses).
+  // Re-applying any earlier file on its own never downgrades a later one: the whole SDC surface is byte-identical
+  // afterwards (sdc_007 and sdc_009 would otherwise restore their narrower feature lists, sdc_009 the generic
+  // marketing reservation that sdc_011 refuses, and an older file could re-grant or relax a later table).
   const final = await fingerprint()
-  for (const name of ['sdc_006_sender_budget.sql', 'sdc_007_template_budget.sql', 'sdc_009_automation_budget.sql']) {
+  assert.match(final, /^([4-9]\d\d|\d{4,}):[0-9a-f]{32}$/, `fingerprint covers the SDC surface: ${final}`)
+  for (const name of ORDER) {
     await psql('-f', file(name))
     assert.equal(await fingerprint(), final, `${name} re-applied alone changed a later definition`)
   }

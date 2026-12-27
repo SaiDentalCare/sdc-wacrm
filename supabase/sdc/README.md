@@ -68,17 +68,34 @@ PATH="$(brew --prefix postgresql@17)/bin:$PATH" bash supabase/sdc/run-pg-tests.s
 
 `run-pg-tests.sh` creates a fresh `initdb` cluster per test file on a private
 Unix socket (no TCP), applies `pg-bootstrap.sql` (stub Supabase roles and
-upstream tables, **tests only**), runs the four test files and deletes the
+upstream tables, **tests only**), runs the five test files and deletes the
 cluster. Pass a name fragment to run one file (`run-pg-tests.sh campaigns`).
 `sdc_004` still needs the real Supabase schema (the local stack below).
 
-Batch 05A result on PostgreSQL 17, three consecutive runs: **10 passed, 0
-failed, 0 skipped** (`migrations` 1, `sender-budget` 4, `ai-budget` 1,
+Batch 05A final result on PostgreSQL 17: **18 passed, 0 failed, 0 skipped**
+(`migrations` 1, `workflow-runtime` 8, `sender-budget` 4, `ai-budget` 1,
 `campaigns` 4). They verify:
 
 - a fresh install of `sdc_001`–`sdc_011` (except `sdc_004`), a second full
-  pass, and `sdc_006`, `sdc_007` and `sdc_009` re-applied alone, each leaving
-  every `sdc_` function and budget constraint byte-identical;
+  pass, and every file re-applied alone, each leaving the whole SDC surface
+  identical: every `sdc_` function with its grants, and every `sdc_` table's
+  columns, constraints, indexes, triggers, RLS, policies and grants (mutation
+  checks: an earlier file dropping a later constraint, or re-granting a later
+  table, is caught);
+- `sdc_008` behaviour, with the statements the application issues and real
+  concurrent connections (`workflow-runtime.test.mjs`): one event per account,
+  key and trigger; one published version per workflow, concurrent publishes
+  refused, and a run bound to the version it started on (retiring cancels);
+  run claims compare-and-set on `fence`, a lapsed lease taken over and the
+  old worker fenced out of every write, `unknown` runs never reselected, step
+  and message ceilings; one active run per workflow and contact and one run
+  per workflow and event; one published Flow definition per account and
+  kind; one session per token hash, absolute expiry in every time zone,
+  single submit, completion and retire cancellation; one response per replay
+  key and no column for form values; tables closed to `anon` and
+  `authenticated` even with the hosted default grants, and RLS with no policy
+  as a second barrier (mutation checks: removing the event key, the
+  active-run index, the revoke or RLS is caught);
 - no `sdc_` function executable by `anon` or `authenticated`, no API role table
   access, RLS on every SDC table;
 - every RPC the application calls exists once, with exactly the argument
