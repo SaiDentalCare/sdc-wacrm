@@ -58,14 +58,19 @@ export interface UtilityTemplateDelivery {
   allowlist: ReadonlySet<string>;
 }
 
-export function utilityTemplateAllowlist(env: Environment = process.env): ReadonlySet<string> {
+/** Exact `name:language` pairs from a comma-separated switch value. SDC 9H reuses it for marketing templates. */
+export function parseTemplateAllowlist(value: string | undefined): ReadonlySet<string> {
   const entries = new Set<string>();
-  for (const raw of String(env.SDC_UTILITY_TEMPLATE_ALLOWLIST ?? '').split(',')) {
+  for (const raw of String(value ?? '').split(',')) {
     const [name, language, extra] = raw.trim().split(':');
     // An entry that is not exactly name:language is ignored, never widened.
     if (extra === undefined && name && language && TEMPLATE_NAME.test(name) && LANGUAGE.test(language)) entries.add(`${name}:${language}`);
   }
   return entries;
+}
+
+export function utilityTemplateAllowlist(env: Environment = process.env): ReadonlySet<string> {
+  return parseTemplateAllowlist(env.SDC_UTILITY_TEMPLATE_ALLOWLIST);
 }
 
 const switchOn = (value: string | undefined) => String(value ?? '').trim().toLowerCase() === 'enabled';
@@ -152,14 +157,36 @@ export function assertAllowlistedUtilityTemplate(
   env: Environment = process.env,
 ): number {
   const delivery = utilityTemplateDelivery(env);
+  return assertAllowlistedTemplateRow(row, requestedLanguage, { enabled: delivery.enabled, allowlist: delivery.allowlist, category: 'utility', message: NOT_ALLOWED }, env);
+}
+
+/** The gate one template family is checked against (SDC 9B utility, SDC 9H marketing). */
+export interface TemplateGate {
+  enabled: boolean;
+  allowlist: ReadonlySet<string>;
+  category: 'utility' | 'marketing';
+  message: string;
+}
+
+/**
+ * The shared local check: switch on, exact allowlisted `name:language`, APPROVED, the gate's category, no
+ * media or variable header, only QUICK_REPLY, PHONE_NUMBER or static portal URL buttons, positional body
+ * variables. Returns the number of body variables. Any other component or value fails closed.
+ */
+export function assertAllowlistedTemplateRow(
+  row: TemplateRowLike | null,
+  requestedLanguage: string | null | undefined,
+  gate: TemplateGate,
+  env: Environment = process.env,
+): number {
   const header = row?.header_type ? String(row.header_type).toLowerCase() : null;
   const variables = positionalVariableCount(row?.body_text);
-  if (!delivery.enabled || !row?.name || !row.language || requestedLanguage !== row.language ||
-      !delivery.allowlist.has(`${row.name}:${row.language}`) ||
-      String(row.status ?? '').toUpperCase() !== 'APPROVED' || String(row.category ?? '').toLowerCase() !== 'utility' ||
+  if (!gate.enabled || !row?.name || !row.language || requestedLanguage !== row.language ||
+      !gate.allowlist.has(`${row.name}:${row.language}`) ||
+      String(row.status ?? '').toUpperCase() !== 'APPROVED' || String(row.category ?? '').toLowerCase() !== gate.category ||
       (header && header !== 'text') || (header === 'text' && /\{\{/.test(String(row.header_content ?? ''))) ||
       (row.buttons ?? []).some((button) => unsafeButton(button, env)) || variables < 0) {
-    throw refuse('template_not_allowed', NOT_ALLOWED);
+    throw refuse('template_not_allowed', gate.message);
   }
   return variables;
 }
@@ -230,6 +257,22 @@ export async function revalidateUtilityTemplate(args: {
   language: string;
   bodyParams: number;
 }): Promise<string> {
+  await revalidateTemplateDefinition(args, 'UTILITY', NOT_ALLOWED);
+  return `${args.row.name}:${args.language}`;
+}
+
+/**
+ * Meta's current definition of one template, read with the submitting token immediately before submission
+ * (no cache). Refuses unless it is still APPROVED, in `category`, in the exact language, identical to the
+ * synced row and free of any button this phase never sends. SDC 9H uses it with MARKETING.
+ */
+export async function revalidateTemplateDefinition(args: {
+  wabaId: string;
+  accessToken: string;
+  row: TemplateRowLike;
+  language: string;
+  bodyParams: number;
+}, category: 'UTILITY' | 'MARKETING', notAllowed: string): Promise<void> {
   const url = new URL(`${metaApiBase()}/${args.wabaId}/message_templates`);
   url.searchParams.set('name', String(args.row.name));
   url.searchParams.set('fields', 'name,language,status,category,components');
@@ -248,11 +291,10 @@ export async function revalidateUtilityTemplate(args: {
   const body = live?.components?.find((part) => String(part.type).toUpperCase() === 'BODY');
   // A button type or destination this phase never sends (for example OTP, FLOW or an external URL).
   if ((live?.components ?? []).some((part) => String(part.type).toUpperCase() === 'BUTTONS' && (part.buttons ?? []).some((button) => unsafeButton(button)))) {
-    throw refuse('template_not_allowed', NOT_ALLOWED);
+    throw refuse('template_not_allowed', notAllowed);
   }
-  if (!live || String(live.status).toUpperCase() !== 'APPROVED' || String(live.category).toUpperCase() !== 'UTILITY' ||
+  if (!live || String(live.status).toUpperCase() !== 'APPROVED' || String(live.category).toUpperCase() !== category ||
       metaShape(live) !== rowShape(args.row) || positionalVariableCount(body?.text) !== args.bodyParams) {
     throw refuse('template_changed', CHANGED);
   }
-  return `${args.row.name}:${args.language}`;
 }

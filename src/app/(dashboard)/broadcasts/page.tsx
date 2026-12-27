@@ -19,6 +19,9 @@ import { GatedButton } from '@/components/ui/gated-button';
 import { getBroadcastStatus } from '@/lib/broadcast-status';
 import { useTranslations } from 'next-intl';
 import { startVisiblePoll } from '@/lib/visible-poll';
+// KareOps Connect (SDC 9H): SDC deployments use the guarded campaign runtime instead of direct broadcasts.
+import { useKareOpsPolicy } from '@/hooks/use-kareops-policy';
+import { SdcCampaigns } from '@/components/sdc/campaigns-panel';
 
 /**
  * Poll cadence while any broadcast is sending. Kept modest so we don't
@@ -59,6 +62,18 @@ function RateCell({
 }
 
 export default function BroadcastsPage() {
+  const { view } = useKareOpsPolicy();
+  if (!view) {
+    return (
+      <div className="flex h-64 items-center justify-center">
+        <Loader2 className="h-6 w-6 animate-spin text-primary" />
+      </div>
+    );
+  }
+  return view.campaigns ? <SdcCampaigns /> : <UpstreamBroadcastsPage />;
+}
+
+function UpstreamBroadcastsPage() {
   const router = useRouter();
   const t = useTranslations('Broadcasts.page');
   const tStatus = useTranslations('Broadcasts.status');

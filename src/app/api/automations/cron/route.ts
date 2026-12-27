@@ -2,6 +2,8 @@ import { timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { automationSuspended } from '@/lib/sdc/testing-mode'
 import { drainRuns, workflowRuntimeEnabled } from '@/lib/sdc/workflows/runtime'
+import { drainCampaigns } from '@/lib/sdc/campaigns/runtime'
+import { marketingCampaignDeployment } from '@/lib/sdc/marketing-templates'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import {
   claimPendingExecution,
@@ -42,8 +44,16 @@ export async function GET(request: Request) {
     ? await drainRuns(supabaseAdmin(), { limit: 25, deadline: Date.now() + 20_000 }).catch(() => null)
     : null
 
+  // KareOps Connect (SDC 9H): approved marketing campaigns (bounded pass), when their switch is on and not paused.
+  const campaignDeployment = marketingCampaignDeployment()
+  const campaigns = campaignDeployment.enabled && !campaignDeployment.paused
+    ? await drainCampaigns(supabaseAdmin(), { deadline: Date.now() + 20_000 }).catch(() => null)
+    : null
+
   // KareOps Connect: automated messaging off (lock or testing mode) leaves due work untouched.
-  if (automationSuspended('automation_cron')) return NextResponse.json({ suspended: 'automated_messaging_off', ...(workflows ? { workflows } : {}) })
+  if (automationSuspended('automation_cron')) {
+    return NextResponse.json({ suspended: 'automated_messaging_off', ...(workflows ? { workflows } : {}), ...(campaigns ? { campaigns } : {}) })
+  }
 
   // Close out wait_for_reply runs whose 24h reply window lapsed. The
   // webhook already refuses to resume them; this just settles their

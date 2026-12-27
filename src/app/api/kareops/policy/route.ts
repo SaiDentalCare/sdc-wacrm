@@ -26,8 +26,15 @@ import { generalAutomationEnabled, manualTestingMode, accountOutboundAvailabilit
 import { freeOnlyMode } from '@/lib/sdc/free-only';
 import { unguardedAiBlocked } from '@/lib/sdc/ai-assist/config';
 import { aiAssistAvailability } from '@/lib/sdc/ai-assist/readiness';
+import { marketingCampaignDeployment } from '@/lib/sdc/marketing-templates';
 
 const FIELDS = ['marketing_enabled', 'outbound_media_enabled', 'external_ai_enabled'] as const;
+
+function campaignsView() {
+  const deployment = marketingCampaignDeployment();
+  if (!deployment.sdc) return null;
+  return { visible: deployment.enabled, execution: deployment.execution, paused: deployment.paused, reason: deployment.reason };
+}
 
 async function view(accountId: string) {
   invalidateKareOpsPolicy(accountId);
@@ -52,6 +59,8 @@ async function view(accountId: string) {
     automated_messaging: { enabled: generalAutomationEnabled() && !testing.enabled },
     // SDC 9G: guarded AI draft features for the composer (the draft route re-checks budget and approval).
     ai_assist: unguardedAiBlocked() ? await aiAssistAvailability(supabaseAdmin(), accountId) : null,
+    // SDC 9H: guarded marketing campaigns (the campaign routes re-check every gate).
+    campaigns: campaignsView(),
     effective: {
       marketing_enabled: effective.marketingEnabled,
       outbound_media_enabled: effective.outboundMediaEnabled,

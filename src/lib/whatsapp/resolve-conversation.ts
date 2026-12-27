@@ -161,6 +161,26 @@ export async function resolveConversationByPhone(
  * the inbound webhook does: on a 23505 from a concurrent create,
  * re-resolve the winning row rather than failing the send.
  */
+/**
+ * SDC 9H: the conversation of an existing contact of this account, created the same way as above when the
+ * contact has none (campaign recipients are contacts, never phone numbers from a request).
+ */
+export async function resolveConversationForContact(
+  db: SupabaseClient,
+  accountId: string,
+  contactId: string
+): Promise<{ id: string; created: boolean }> {
+  const { data } = await db
+    .from('conversations')
+    .select('id')
+    .eq('account_id', accountId)
+    .eq('contact_id', contactId)
+    .order('created_at', { ascending: true })
+    .limit(1);
+  if (data && data.length > 0) return { id: data[0].id, created: false };
+  return findOrCreateConversationRow(db, accountId, contactId, await resolveAuditUserId(db, accountId));
+}
+
 async function findOrCreateConversationRow(
   db: SupabaseClient,
   accountId: string,

@@ -21,6 +21,7 @@ import { isHostedDevelopment } from '@/lib/sdc/environment'
 import { MEDIA_ROUTE_PREFIX, parseMediaUrl } from '@/lib/storage/media-ref'
 import { assertFreeOnlySend } from '@/lib/sdc/free-only'
 import { utilityTemplateDelivery } from '@/lib/sdc/utility-templates'
+import { marketingCampaignDeployment, MARKETING_VERIFIED_PREFIX } from '@/lib/sdc/marketing-templates'
 
 const ti = getT('Validation.interactive')
 
@@ -509,11 +510,16 @@ async function postToMessagesEndpoint(
     // SDC 9B.1/9B.2: a real template leaves only on the unfunded test sender, or on the controlled live sender
     // with its own switch and budget feature, and only the exact template that the pre-submission Meta
     // revalidation approved for this request.
+    // SDC 9H: a campaign recipient sends only a MARKETING template revalidated for it, on the budgeted live sender.
     if (body.type === 'template' && sender.mode !== 'simulation') {
       const template = body.template as { name?: unknown; language?: { code?: unknown } } | undefined
-      const stage = sender.mode === 'meta_test_text' || (sender.mode === 'live_business' && utilityTemplateDelivery(process.env).live)
+      const campaign = sender.source === 'campaign'
+      const stage = campaign
+        ? sender.mode === 'live_business' && marketingCampaignDeployment(process.env).execution === 'live'
+        : sender.mode === 'meta_test_text' || (sender.mode === 'live_business' && utilityTemplateDelivery(process.env).live)
+      const identity = `${String(template?.name)}:${String(template?.language?.code)}`
       if (!stage || !sender.verifiedTemplate ||
-          sender.verifiedTemplate !== `${String(template?.name)}:${String(template?.language?.code)}`) {
+          sender.verifiedTemplate !== (campaign ? `${MARKETING_VERIFIED_PREFIX}${identity}` : identity)) {
         throw new KareOpsPolicyError('template_not_allowed', 'This template was not revalidated with Meta for the approved sender. Nothing was sent.')
       }
     }

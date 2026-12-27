@@ -46,6 +46,36 @@ Additive, idempotent SQL for the SDC integration branch. It lives outside
    clinic knowledge. Independent of the sender budget. Development only, after
    the upstream AI migrations and `sdc_001`. Validate with
    `SDC_TEST_PG_SOCKET=<private-disposable-socket> node --test supabase/sdc/ai-budget.test.mjs`.
+12. `sdc_011_marketing_campaigns.sql` — guarded marketing campaigns (Phase 9H):
+   marketing consent separate from WhatsApp consent (evidence-bound opt-in,
+   follows a STOP), campaign settings with the per-account dispatch lease,
+   campaigns bound to their approval, per-recipient execution rows, the
+   `marketing_template` sender-budget feature with operator-approved
+   `marketing_ceiling_micros` / `marketing_campaign_micros`, campaign holds and
+   per-send reservations. `sdc_reserve_sender_budget` now refuses marketing:
+   campaign sends go through `sdc_reserve_campaign_send` only. Service role
+   only. Development only, after `sdc_006`–`sdc_009`.
+
+### PostgreSQL verification (Batch 05)
+
+`sdc_006`–`sdc_011` have **not** been executed against PostgreSQL yet: this
+machine has only the libpq client tools and no Docker daemon. The tests exist
+and skip without a socket. On a machine with PostgreSQL 15+ server binaries
+(nothing here touches a Supabase project or reads an environment file):
+
+```sh
+brew install postgresql@17                      # one-time; or the distro's postgresql server package
+PATH="$(brew --prefix postgresql@17)/bin:$PATH" supabase/sdc/run-pg-tests.sh
+```
+
+`run-pg-tests.sh` creates a fresh `initdb` cluster per test file on a private
+Unix socket (no TCP), applies `pg-bootstrap.sql` (stub Supabase roles and
+upstream tables, **tests only**), runs `migrations.test.mjs` (every migration
+except `sdc_004`, in order, twice), `sender-budget.test.mjs`,
+`ai-budget.test.mjs` and `campaigns.test.mjs` (privileges, holds, reservations,
+concurrency), and deletes the cluster. Pass a name fragment to run one file
+(`run-pg-tests.sh campaigns`). `sdc_004` still needs the real Supabase schema
+(the local stack below).
 
 Re-run 2–6 (in order) after applying any new upstream migration, and after
 pulling a new version of this branch. Re-running also upgrades an older SDC
@@ -161,3 +191,12 @@ drop table if exists sdc_account_policies;
 ```
 
 Dropping consent tables deletes patient opt-out history: export it first.
+
+`sdc_011` (Phase 9H): stop campaigns first (`SDC_MARKETING_PAUSED=true`, then
+cancel running campaigns, which releases their budget holds) and deploy an
+application version without Phase 9H. That is a complete rollback: `sdc_011`
+is additive for earlier versions (they ignore the extra usage columns, and
+`sdc_reserve_sender_budget` behaves exactly as in `sdc_009` for every
+non-marketing feature). Do not drop the `sdc_011` tables: settled sender
+budget attempts reference their campaign (spend audit), and the marketing
+consent tables hold opt-out evidence.

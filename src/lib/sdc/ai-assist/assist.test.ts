@@ -134,6 +134,7 @@ let budget: FakeBudget;
 let tables: string[];
 let rpcCalls: { name: string; args: Record<string, unknown> }[];
 let settings: Row[];
+let policies: Row[];
 let knowledgeApprovals: Row[];
 let documents: Row[];
 let conversations: Row[];
@@ -141,7 +142,8 @@ let conversations: Row[];
 function admin() {
   return {
     from: (table: string) => query(
-      table === 'sdc_ai_assist_settings' ? settings : table === 'sdc_ai_knowledge_approvals' ? knowledgeApprovals
+      table === 'sdc_ai_assist_settings' ? settings : table === 'sdc_account_policies' ? policies
+        : table === 'sdc_ai_knowledge_approvals' ? knowledgeApprovals
         : table === 'ai_knowledge_documents' ? documents : [], tables, `admin:${table}`),
     rpc: async (name: string, args: Record<string, unknown>) => {
       rpcCalls.push({ name, args });
@@ -178,6 +180,7 @@ beforeEach(() => {
   tables = [];
   rpcCalls = [];
   calls = [];
+  policies = [{ account_id: ACCOUNT, marketing_enabled: null, outbound_media_enabled: null, external_ai_enabled: true }];
   settings = [{ account_id: ACCOUNT, reply_suggestion: true, rewrite: true, translate: true, paused: false, paused_at: null, updated_at: null }];
   documents = [
     { id: DOC, account_id: ACCOUNT, title: 'Opening hours', content: 'Sunday 10:00 to 14:00. Call +91 40 2345 6789.' },
@@ -213,7 +216,10 @@ describe('disabled switches fail closed before any budget or provider call', () 
     ['deployment switch off', () => {}, { ...HOSTED, SDC_AI_ASSIST: '' }, 'ai_assist_disabled'],
     ['deployment emergency pause', () => {}, { ...HOSTED, SDC_AI_ASSIST_PAUSED: 'true' }, 'ai_assist_disabled'],
     ['external execution off the hosted deployment', () => {}, { SDC_ENV: 'local', NODE_ENV: 'development', SDC_AI_ASSIST: 'enabled', SDC_AI_EXECUTION: 'external' }, 'ai_assist_disabled'],
-    ['clinic policy', () => vi.mocked(isFeatureEnabled).mockResolvedValueOnce(false), HOSTED, 'external_ai_disabled'],
+    ['clinic policy off', () => { policies[0].external_ai_enabled = false; }, HOSTED, 'external_ai_disabled'],
+    ['clinic policy inherited (no explicit opt-in)', () => { policies[0].external_ai_enabled = null; }, HOSTED, 'external_ai_disabled'],
+    ['clinic policy never saved', () => { policies = []; }, HOSTED, 'external_ai_disabled'],
+    ['another clinic opted in', () => { policies[0].account_id = 'other-account'; }, HOSTED, 'external_ai_disabled'],
     ['account pause', () => { settings[0].paused = true; }, HOSTED, 'ai_assist_paused'],
     ['feature switch', () => { settings[0].reply_suggestion = false; }, HOSTED, 'ai_feature_disabled'],
     ['settings never saved (defaults off)', () => { settings = []; }, HOSTED, 'ai_feature_disabled'],
@@ -227,16 +233,32 @@ describe('disabled switches fail closed before any budget or provider call', () 
   });
 
   it('settings that cannot be read (sdc_010 missing) refuse', async () => {
-    const broken = { ...admin() as object, from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: { message: 'relation does not exist' } }) }) }) }) };
+    const base = admin() as unknown as { from: (table: string) => unknown };
+    const broken = { ...base, from: (table: string) => table !== 'sdc_ai_assist_settings' ? base.from(table)
+      : ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: { message: 'relation does not exist' } }) }) }) }) };
     await expect(generateGuardedDraft({ db: db(), admin: broken as never, env: HOSTED, execute: ok() }, ACCOUNT, USER, request()))
       .rejects.toMatchObject({ code: 'ai_assist_unavailable' });
     expect(calls).toHaveLength(0);
+  });
+
+  it('the clinic opt-in is read from its own row, not the effective policy manual testing mode restricts on SDC', async () => {
+    const gate = vi.mocked(isFeatureEnabled);
+    const original = gate.getMockImplementation();
+    gate.mockClear();
+    gate.mockImplementation(async () => false);
+    try {
+      await expect(run(ok())).resolves.toMatchObject({ execution: 'mock' });
+      expect(gate).not.toHaveBeenCalled();
+    } finally {
+      if (original) gate.mockImplementation(original);
+    }
   });
 });
 
 describe('account isolation, consent and provider approval', () => {
   it('a conversation of another account is not found and nothing is reserved', async () => {
     settings.push({ ...settings[0], account_id: OTHER });
+    policies.push({ ...policies[0], account_id: OTHER });
     await expect(run(ok(), request(), HOSTED, OTHER)).rejects.toMatchObject({ code: 'conversation_not_found', status: 404 });
     expect(rpcNames()).toEqual([]);
     expect(calls).toHaveLength(0);
@@ -403,7 +425,7 @@ describe('minimised context, sensitive-data exclusion and prompt injection', () 
     expect(sent).toContain('Sunday 10:00 to 14:00');
     expect(calls[0].messages).toHaveLength(1);
     expect(Object.keys(calls[0]).sort()).toEqual(['config', 'maxOutputTokens', 'messages', 'systemPrompt', 'timeoutMs']);
-    expect(new Set(tables)).toEqual(new Set(['db:conversations', 'admin:sdc_ai_assist_settings', 'admin:sdc_ai_knowledge_approvals', 'admin:ai_knowledge_documents']));
+    expect(new Set(tables)).toEqual(new Set(['db:conversations', 'admin:sdc_account_policies', 'admin:sdc_ai_assist_settings', 'admin:sdc_ai_knowledge_approvals', 'admin:ai_knowledge_documents']));
     expect(vi.mocked(buildConversationContext)).toHaveBeenCalledWith(expect.anything(), CONVERSATION, 6);
   });
 

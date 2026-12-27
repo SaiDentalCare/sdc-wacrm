@@ -181,6 +181,10 @@ export const SDC_UNIQUES: Record<string, Unique[]> = {
   sdc_meta_flow_sessions: [{ cols: ['token_hash'] }],
   sdc_meta_flow_responses: [{ cols: ['session_id', 'kind', 'request_digest'] }],
   contact_tags: [{ cols: ['contact_id', 'tag_id'] }],
+  // SDC 9H (sdc_011).
+  sdc_campaign_settings: [{ cols: ['account_id'] }],
+  sdc_campaign_recipients: [{ cols: ['request_key'] }, { cols: ['campaign_id', 'revision', 'contact_id'] }],
+  sdc_marketing_consent: [{ cols: ['account_id', 'contact_id'] }],
 };
 
 export const SDC_DEFAULTS: Record<string, () => Row> = {
@@ -188,4 +192,12 @@ export const SDC_DEFAULTS: Record<string, () => Row> = {
     contact_created: false, error_code: null, error_status: null, error_message: null, released_at: null }),
   sdc_workflow_runs: () => ({ fence: 0, steps_executed: 0, messages_sent: 0, history: [], lease_owner: null, lease_expires_at: null, end_reason: null }),
   sdc_meta_flow_sessions: () => ({ seq: 0, screen: null, failure_code: null, submitted_at: null, completed_at: null }),
+  sdc_campaign_settings: () => ({ paused: false, paused_at: null, paused_by: null, segment_tag_ids: [], frequency_days: 7,
+    dispatch_owner: null, dispatch_until: null, dispatch_fence: 0 }),
+  sdc_campaigns: () => ({ scheduled_at: null, execution: null, approved_revision: null, approval_hash: null, audience_hash: null,
+    approved_by: null, approved_at: null, eligible_count: null, exclusions: null, unit_micros: null, max_spend_micros: null,
+    rate_card_ref: null, sender_phone_number_id: null, started_at: null, paused_at: null, pause_reason: null, completed_at: null,
+    cancelled_at: null, end_reason: null, spend_limit_micros: null }),
+  sdc_campaign_recipients: () => ({ reason: null, fence: 0, lease_owner: null, lease_expires_at: null, message_id: null,
+    whatsapp_message_id: null, claimed_at: null, submitted_at: null, delivered_at: null, read_at: null, finished_at: null }),
 };

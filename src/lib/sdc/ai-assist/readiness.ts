@@ -11,7 +11,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { isFeatureEnabled } from '../policy';
+import { clinicPolicyOptIn } from '../policy';
 
 import { readAiBudgetStatus, type AiBudgetStatus } from './budget';
 import { aiAssistDeployment, AI_ASSIST_FEATURES, loadAiAssistSettings, type AiAssistFeature, type AiAssistSettings } from './config';
@@ -32,7 +32,7 @@ export async function aiAssistAvailability(admin: SupabaseClient, accountId: str
   const deployment = aiAssistDeployment(env);
   const closed = { available: false, execution: deployment.execution, paused: deployment.paused, features: none() };
   if (!deployment.enabled) return closed;
-  const [policy, settings] = await Promise.all([isFeatureEnabled(accountId, 'externalAiEnabled'), loadAiAssistSettings(admin, accountId)]);
+  const [policy, settings] = await Promise.all([clinicPolicyOptIn(admin, accountId, 'externalAiEnabled'), loadAiAssistSettings(admin, accountId)]);
   if (!policy || !settings) return closed;
   if (settings.paused) return { ...closed, paused: true };
   const features = { reply_suggestion: settings.reply_suggestion, rewrite: settings.rewrite, translate: settings.translate };
@@ -56,7 +56,7 @@ export interface AiAssistOverview {
 export async function aiAssistOverview(admin: SupabaseClient, accountId: string, env: Environment = process.env): Promise<AiAssistOverview> {
   const deployment = aiAssistDeployment(env);
   const [policy, settings, statuses, knowledge, configRow] = await Promise.all([
-    isFeatureEnabled(accountId, 'externalAiEnabled'),
+    clinicPolicyOptIn(admin, accountId, 'externalAiEnabled'),
     loadAiAssistSettings(admin, accountId),
     readAiBudgetStatus(admin, accountId),
     listKnowledgeApprovals(admin, accountId).catch(() => null),

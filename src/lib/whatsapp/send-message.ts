@@ -56,6 +56,8 @@ import { assertSimulatedTemplate, assertTestRecipient, hostedSendContext, type H
 import { assertContactCanReceive } from '@/lib/sdc/consent';
 import { assertFreeServiceWindow } from '@/lib/sdc/free-only';
 import { assertAllowlistedUtilityTemplate, assertTemplateContentHash, assertUtilityTemplateParams, revalidateUtilityTemplate } from '@/lib/sdc/utility-templates';
+import { assertAllowlistedMarketingTemplate, revalidateMarketingTemplate } from '@/lib/sdc/marketing-templates';
+import { assertMarketingConsent } from '@/lib/sdc/marketing-consent';
 import { redactPhone, redactPortalTokens } from '@/lib/sdc/redact';
 
 export const MEDIA_KINDS = ['image', 'video', 'document', 'audio'] as const;
@@ -113,6 +115,8 @@ export interface SendMessageParams {
   hostedSource?: HostedSendSource;
   /** SDC 9F: an in-window WhatsApp Flow message; only with `messageType: 'interactive'` and `hostedSource: 'flow'`. */
   flowMessage?: { flowId: string; flowToken: string; cta: string; bodyText: string } | null;
+  /** SDC 9H: the running campaign of a `hostedSource: 'campaign'` recipient (set only by the campaign runtime). */
+  campaignId?: string | null;
 }
 
 export interface SendMessageResult {
@@ -260,6 +264,14 @@ export async function sendMessageToConversation(
       throw new SendMessageError('bad_request', 'An Idempotency-Key is required for hosted WhatsApp acceptance.', 400);
     }
     if (hostedSender && clientReference) hostedSender = { ...hostedSender, requestKey: clientReference };
+    // SDC 9H: a campaign recipient is a marketing template on the hosted sender, bound to its campaign.
+    if (params.hostedSource === 'campaign' || params.campaignId) {
+      if (!hostedSender || params.hostedSource !== 'campaign' || messageType !== 'template' || !params.campaignId ||
+          !clientReference?.startsWith(`sdcm:${params.campaignId}:`)) {
+        throw new SendMessageError('testing_message_not_allowed', 'Campaign messages are sent only by the guarded campaign runtime.', 403);
+      }
+      hostedSender = { ...hostedSender, campaignId: params.campaignId };
+    }
     // SDC 9F: Flow messages exist only on the hosted acceptance sender.
     if (flowMessage && !hostedSender) {
       throw new SendMessageError('testing_message_not_allowed', 'WhatsApp Flow messages are available only on the hosted acceptance sender.', 403);
@@ -398,9 +410,12 @@ export async function sendMessageToConversation(
   // contact opted out (STOP) or the clinic policy forbids this message
   // kind (media, media-header or marketing templates).
   try {
+    const campaign = hostedSender?.source === 'campaign';
     if (hostedSender) await assertContactCanReceive(accountId, contact.id, { requireOptIn: true });
     else await assertContactCanReceive(accountId, contact.id);
-    if (simulated && messageType === 'template') {
+    // SDC 9H: explicit marketing consent, read again for this submission (a STOP after scheduling refuses here).
+    if (campaign) await assertMarketingConsent(supabaseAdmin(), accountId, contact.id);
+    if (simulated && messageType === 'template' && !campaign) {
       assertSimulatedTemplate(templateRow);
       if (templateLanguage !== templateRow?.language) {
         throw new KareOpsPolicyError('testing_template_not_allowed', 'Select the exact approved template language for simulation.');
@@ -409,13 +424,20 @@ export async function sendMessageToConversation(
     // SDC 9B.1/9B.2: the unfunded test sender and the controlled live sender send only allowlisted utility
     // templates with valid values (the live sender also reserves its template budget at the chokepoint).
     let utilityVariables = -1;
-    if ((hostedSender?.mode === 'meta_test_text' || hostedSender?.mode === 'live_business') && messageType === 'template') {
+    let marketingVariables = -1;
+    const structuredParams = templateMessageParams && typeof templateMessageParams === 'object'
+      ? templateMessageParams as { headerText?: unknown; buttonParams?: unknown } : {};
+    if (campaign) {
+      // SDC 9H: an allowlisted MARKETING template in every stage (simulation included), the content bound at
+      // approval and short static values; never the utility allowlist.
+      marketingVariables = assertAllowlistedMarketingTemplate(templateRow, templateLanguage);
+      if (templateRow) assertTemplateContentHash(templateRow, params.templateContentHash, true);
+      assertUtilityTemplateParams(marketingVariables, templateBodyParams(templateParams, templateMessageParams), structuredParams);
+    } else if ((hostedSender?.mode === 'meta_test_text' || hostedSender?.mode === 'live_business') && messageType === 'template') {
       utilityVariables = assertAllowlistedUtilityTemplate(templateRow, templateLanguage);
       // Dental binds the synced content at confirmation; a later sync that changed it is refused.
       if (templateRow) assertTemplateContentHash(templateRow, params.templateContentHash, params.hostedSource !== 'inbox');
-      const structured = templateMessageParams && typeof templateMessageParams === 'object'
-        ? templateMessageParams as { headerText?: unknown; buttonParams?: unknown } : {};
-      assertUtilityTemplateParams(utilityVariables, templateBodyParams(templateParams, templateMessageParams), structured);
+      assertUtilityTemplateParams(utilityVariables, templateBodyParams(templateParams, templateMessageParams), structuredParams);
     }
     if (!hostedSender) await assertMessageAllowed(accountId, { messageType, template: templateRow });
     // Manual testing mode: only allowlisted numbers (a BSUID never matches).
@@ -428,6 +450,11 @@ export async function sendMessageToConversation(
     if (hostedSender && utilityVariables >= 0 && templateRow) {
       hostedSender = { ...hostedSender, verifiedTemplate: await revalidateUtilityTemplate({
         wabaId: hostedSender.wabaId, accessToken, row: templateRow, language: sendLanguage, bodyParams: utilityVariables,
+      }) };
+    }
+    if (hostedSender && campaign && !simulated && marketingVariables >= 0 && templateRow) {
+      hostedSender = { ...hostedSender, verifiedTemplate: await revalidateMarketingTemplate({
+        wabaId: hostedSender.wabaId, accessToken, row: templateRow, language: sendLanguage, bodyParams: marketingVariables,
       }) };
     }
   } catch (err) {

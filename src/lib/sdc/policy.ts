@@ -72,7 +72,9 @@ export type KareOpsErrorCode =
   // SDC Phase 9B.1 utility templates on the Meta test sender (utility-templates.ts).
   | 'template_not_allowed'
   | 'template_changed'
-  | 'template_params_invalid';
+  | 'template_params_invalid'
+  // SDC Phase 9H marketing campaigns (marketing-consent.ts).
+  | 'marketing_consent_required';
 
 /** A refusal by clinic policy or patient consent. Never retryable as-is. */
 export class KareOpsPolicyError extends Error {
@@ -160,6 +162,30 @@ export async function getKareOpsPolicy(
 
 export async function isFeatureEnabled(accountId: string, feature: KareOpsFeature): Promise<boolean> {
   return (await getKareOpsPolicy(accountId))[feature];
+}
+
+const POLICY_COLUMN = {
+  marketingEnabled: 'marketing_enabled',
+  outboundMediaEnabled: 'outbound_media_enabled',
+  externalAiEnabled: 'external_ai_enabled',
+} as const satisfies Record<KareOpsFeature, keyof KareOpsPolicyRow>;
+
+/**
+ * SDC 9G/9H: the clinic's own explicit opt-in for a guarded SDC feature (AI assistance, marketing
+ * campaigns), read from its sdc_account_policies row on every call. Manual testing mode restricts the
+ * effective policy on every SDC deployment, so the guarded features cannot use getKareOpsPolicy; each has
+ * its own deployment switches, budget and approval, and this records only that a clinic admin said yes.
+ * No deployment default applies: a missing row, NULL (inherit) or a read failure is false. The effective
+ * policy, and with it every upstream path, is unchanged.
+ */
+export async function clinicPolicyOptIn(db: SupabaseClient, accountId: string, feature: KareOpsFeature): Promise<boolean> {
+  const column = POLICY_COLUMN[feature];
+  const { data, error } = await db.from('sdc_account_policies').select(column).eq('account_id', accountId).maybeSingle();
+  if (error) {
+    console.error('[kareops] policy read failed; guarded feature off:', error.code ?? 'unknown');
+    return false;
+  }
+  return (data as Record<string, unknown> | null)?.[column] === true;
 }
 
 /** Throws KareOpsPolicyError when the feature is off for the account. */

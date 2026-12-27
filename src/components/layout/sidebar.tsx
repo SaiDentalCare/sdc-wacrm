@@ -124,8 +124,10 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
   const kareOps = useKareOpsPolicy();
   const visibleNavItems = navItems.filter(
     (item) =>
-      (item.href !== "/broadcasts" || kareOps.marketingEnabled) &&
-      (item.href !== "/agents" || kareOps.externalAiEnabled),
+      // SDC 9H/9G: the guarded campaign runtime and the guarded AI settings are reachable on SDC deployments,
+      // where manual testing mode restricts the effective policy (every action is re-checked on the server).
+      (item.href !== "/broadcasts" || kareOps.marketingEnabled || kareOps.view?.campaigns?.visible === true) &&
+      (item.href !== "/agents" || kareOps.externalAiEnabled || (kareOps.view?.ai_assist != null && kareOps.view?.can_manage === true)),
   );
   const unreadNotifications = useUnreadNotifications();
   // Only surface the account-name strip when it actually carries

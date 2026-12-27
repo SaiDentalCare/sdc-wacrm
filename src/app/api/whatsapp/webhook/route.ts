@@ -32,6 +32,7 @@ import { ECHO_FIELD, handleMessageEchoes, type EchoChangeValue } from '@/lib/sdc
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 // KareOps Connect (SDC W7): inbound STOP/START consent keywords.
 import { applyInboundConsentKeyword, parseConsentKeyword } from '@/lib/sdc/consent'
+import { applyMarketingOptOutKeyword } from '@/lib/sdc/marketing-consent'
 import { inactiveLongEnough, inboundWelcomeHints, welcomeAutomationEnabled } from '@/lib/sdc/welcome'
 import { FLOW_REPLY_TEXT, handleFlowReply } from '@/lib/sdc/meta-flows/reply'
 import { drainRuns, ingestEvent, workflowRuntimeEnabled } from '@/lib/sdc/workflows/runtime'
@@ -46,6 +47,7 @@ import {
   isTemplateWebhookField,
 } from '@/lib/whatsapp/template-webhook'
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
+import { applyCampaignRecipientStatus } from '@/lib/sdc/campaigns/runtime'
 
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
@@ -527,6 +529,13 @@ async function handleStatusUpdate(
     failure,
   })
 
+  // KareOps Connect (SDC 9H): campaign recipients, only for stored campaign messages (no extra query otherwise).
+  if (advancedMessages.some((advanced) => advanced.sdc_client_reference?.startsWith('sdcm:'))) {
+    await applyCampaignRecipientStatus(supabaseAdmin(), accountId, {
+      wamid: status.id, status: status.status, at: metaTimestampToIso(status.timestamp) ?? new Date().toISOString(),
+    })
+  }
+
   // 3) Webhook fan-out for messages we store (inbox / API sends).
   //    Runs last so a slow subscriber can't delay the mirrors above.
   for (const advanced of advancedMessages) {
@@ -542,8 +551,8 @@ async function handleStatusUpdate(
         ...(failure ? { error_code: failure.code, error_title: failure.title } : {}),
       }
     )
-    // KareOps Connect (SDC Phase 5): API sends with an Idempotency-Key only.
-    if (advanced.sdc_client_reference) {
+    // KareOps Connect (SDC Phase 5): API sends with an Idempotency-Key only (campaign recipients stay in Connect).
+    if (advanced.sdc_client_reference && !advanced.sdc_client_reference.startsWith('sdcm:')) {
       await dispatchWebhookEvent(supabaseAdmin(), accountId, 'sdc.message.status_updated', {
         client_reference: advanced.sdc_client_reference,
         message_id: advanced.id,
@@ -907,6 +916,16 @@ async function processMessage(
     )
   }
   const optedOutNow = consentChange?.status === 'opted_out'
+  // SDC 9H: a promotions-only opt-out ("STOP PROMOTIONS") ends marketing consent and nothing else. A WhatsApp
+  // STOP already ends it in the database (sdc_011). Never throws.
+  if (!consentChange && !parseConsentKeyword(contentText ?? message.text?.body ?? null)) {
+    await applyMarketingOptOutKeyword({
+      accountId,
+      contactId: contactRecord.id,
+      text: contentText ?? message.text?.body ?? null,
+      occurredAt: receivedAt,
+    })
+  }
 
   // KareOps Connect (SDC Phase 6A): the free service window opened. Ids and
   // the time only (no text), for the dental server's eligibility display;

@@ -9,6 +9,7 @@ import { assertContactCanReceive } from '@/lib/sdc/consent'
 import { KareOpsPolicyError } from '@/lib/sdc/policy'
 import { ACCEPTANCE_SCENARIOS, acceptanceSimulationEnabled, assertSimulatedTemplate, assertTestRecipient, testPhoneDigits } from '@/lib/sdc/testing-mode'
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
+import { applyCampaignRecipientStatus } from '@/lib/sdc/campaigns/runtime'
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const STATUSES = ['delivered', 'read', 'failed']
@@ -102,6 +103,10 @@ export async function POST(request: Request) {
       wamid: data.message_id, status: body.status, statusAt: new Date().toISOString(),
       failure: body.status === 'failed' ? { code: 0, title: 'Simulated delivery failure', details: null } : null,
     })
+    // SDC 9H: a simulated campaign message advances its recipient too (same monotonic rules as the webhook).
+    if (changed.some((row) => row.sdc_client_reference?.startsWith('sdcm:'))) {
+      await applyCampaignRecipientStatus(supabaseAdmin(), accountId, { wamid: data.message_id, status: body.status, at: new Date().toISOString() })
+    }
     return reply({ simulated: true, advanced: changed.length })
   } catch (error) {
     if (error instanceof KareOpsPolicyError) return reply({ error: error.message, code: error.code }, error.status)

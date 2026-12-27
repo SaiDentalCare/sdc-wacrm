@@ -4,9 +4,12 @@ import type { HostedManualSender } from './testing-mode';
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
-/** Budget features (sdc_007, sdc_009). Templates reserve the separate operator-approved template ceiling. */
+/**
+ * Budget features (sdc_007, sdc_009, sdc_011). Templates reserve the separate operator-approved template ceiling;
+ * `marketing_template` reserves only from a running campaign's budget hold (sdc_reserve_campaign_send).
+ */
 export type SenderBudgetFeature = 'manual_text' | 'manual_media' | 'utility_template' | 'welcome' | 'reminder'
-  | 'automation' | 'automation_template' | 'meta_flow';
+  | 'automation' | 'automation_template' | 'meta_flow' | 'marketing_template';
 export const TEMPLATE_BUDGET_FEATURES: ReadonlySet<SenderBudgetFeature> = new Set(['utility_template', 'reminder', 'automation_template']);
 
 /** Which approved feature a live submission draws on. Automated sources never share a manual feature. */
@@ -16,6 +19,8 @@ export function senderBudgetFeature(source: HostedManualSender['source'], kind: 
   // SDC 9E/9F (sdc_009): workflows and Flow messages never draw on a manual feature.
   if (source === 'workflow') return kind === 'template' ? 'automation_template' : 'automation';
   if (source === 'flow') return 'meta_flow';
+  // SDC 9H: campaign recipients never draw on a manual or automation feature.
+  if (source === 'campaign') return 'marketing_template';
   if (kind === 'template') return 'utility_template';
   return kind === 'text' ? 'manual_text' : 'manual_media';
 }
@@ -25,10 +30,19 @@ export async function reserveLiveSender(sender: HostedManualSender, kind: string
   if (!sender.requestKey || !/^91[6-9]\d{9}$/.test(digits)) {
     throw new KareOpsPolicyError('testing_message_not_allowed', 'Controlled live acceptance requires an approved Indian test number and a reserved request key.');
   }
-  const { data, error } = await supabaseAdmin().rpc('sdc_reserve_sender_budget', {
-    p_phone: sender.phoneNumberId, p_waba: sender.wabaId, p_account: sender.accountId,
-    p_key: sender.requestKey, p_feature: senderBudgetFeature(sender.source, kind),
-  });
+  const campaign = sender.source === 'campaign';
+  if (campaign && (kind !== 'template' || !sender.campaignId || !UUID.test(sender.campaignId))) {
+    throw new KareOpsPolicyError('testing_message_not_allowed', 'A campaign submission needs its running campaign. Nothing was sent.');
+  }
+  const { data, error } = campaign
+    ? await supabaseAdmin().rpc('sdc_reserve_campaign_send', {
+        p_phone: sender.phoneNumberId, p_waba: sender.wabaId, p_account: sender.accountId,
+        p_key: sender.requestKey, p_campaign: sender.campaignId,
+      })
+    : await supabaseAdmin().rpc('sdc_reserve_sender_budget', {
+        p_phone: sender.phoneNumberId, p_waba: sender.wabaId, p_account: sender.accountId,
+        p_key: sender.requestKey, p_feature: senderBudgetFeature(sender.source, kind),
+      });
   if (error || typeof data !== 'string' || !UUID.test(data)) {
     throw new KareOpsPolicyError('testing_message_not_allowed', 'The sender budget, operator approval or duplicate-send check refused this submission.');
   }

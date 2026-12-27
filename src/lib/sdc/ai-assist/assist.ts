@@ -19,7 +19,7 @@ import { generateReply } from '@/lib/ai/generate';
 import { AiError, type AiConfig, type AiUsage, type ChatMessage } from '@/lib/ai/types';
 
 import { assertContactCanReceive } from '../consent';
-import { isFeatureEnabled } from '../policy';
+import { clinicPolicyOptIn } from '../policy';
 import { assertTestRecipient } from '../testing-mode';
 
 import { budgetRefusal, finishAiAttempt, readAiBudgetStatus, REQUEST_KEY, reserveAiBudget, type AttemptOutcome } from './budget';
@@ -169,7 +169,8 @@ export async function generateGuardedDraft(
     throw new AiAssistError('ai_assist_disabled', deployment.reason ?? 'AI assistance is not available.');
   }
   const execution = deployment.execution;
-  if (!(await isFeatureEnabled(accountId, 'externalAiEnabled'))) {
+  // The clinic's own opt-in (manual testing mode restricts the effective policy on every SDC deployment).
+  if (!(await clinicPolicyOptIn(deps.admin, accountId, 'externalAiEnabled'))) {
     throw new AiAssistError('external_ai_disabled', 'External AI providers are disabled for this clinic account.');
   }
   const settings = await loadAiAssistSettings(deps.admin, accountId);

@@ -51,6 +51,8 @@ export interface KareOpsPolicyView {
     paused: boolean;
     features: { reply_suggestion: boolean; rewrite: boolean; translate: boolean };
   } | null;
+  /** SDC 9H: guarded marketing campaigns on an SDC deployment; null elsewhere (upstream broadcasts). */
+  campaigns?: { visible: boolean; execution: 'simulation' | 'live' | null; paused: boolean; reason: string | null } | null;
 }
 
 type PolicyPatch = Partial<Record<keyof KareOpsPolicyView["overrides"], boolean | null>>;
