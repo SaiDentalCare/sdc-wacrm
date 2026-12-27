@@ -68,13 +68,13 @@ PATH="$(brew --prefix postgresql@17)/bin:$PATH" bash supabase/sdc/run-pg-tests.s
 
 `run-pg-tests.sh` creates a fresh `initdb` cluster per test file on a private
 Unix socket (no TCP), applies `pg-bootstrap.sql` (stub Supabase roles and
-upstream tables, **tests only**), runs the five test files and deletes the
+upstream tables, **tests only**), runs the six test files and deletes the
 cluster. Pass a name fragment to run one file (`run-pg-tests.sh campaigns`).
 `sdc_004` still needs the real Supabase schema (the local stack below).
 
-Batch 05A final result on PostgreSQL 17: **18 passed, 0 failed, 0 skipped**
-(`migrations` 1, `workflow-runtime` 8, `sender-budget` 4, `ai-budget` 1,
-`campaigns` 4). They verify:
+Result on PostgreSQL 17 after the `verify.sql` fix: **23 passed, 0 failed, 0
+skipped** (`migrations` 1, `verify` 5, `workflow-runtime` 8, `sender-budget` 4,
+`ai-budget` 1, `campaigns` 4). They verify:
 
 - a fresh install of `sdc_001`–`sdc_011` (except `sdc_004`), a second full
   pass, and every file re-applied alone, each leaving the whole SDC surface
@@ -98,6 +98,14 @@ Batch 05A final result on PostgreSQL 17: **18 passed, 0 failed, 0 skipped**
   active-run index, the revoke or RLS is caught);
 - no `sdc_` function executable by `anon` or `authenticated`, no API role table
   access, RLS on every SDC table;
+- `verify.sql` itself (`verify.test.mjs`), against a test-only stand-in for the
+  hosted Supabase objects and default grants: every row passes before `sdc_006`
+  (the `sdc_004` preflight) and after each later file, and injected defects
+  fail exactly the intended rows (a table- or column-level write, delete or
+  truncate grant on a protected table, a missing intended grant, a policy, RLS
+  off, member writes on other SDC tables, lost `service_role` CRUD on an
+  ordinary table, member or `service_role` execution of settlement, a guarded
+  function closed to `service_role`, and a partly present file);
 - every RPC the application calls exists once, with exactly the argument
   names the code passes, executable by `service_role`;
 - a sequential upgrade: `sdc_011` applied on live `sdc_006`–`sdc_009` data keeps
@@ -142,7 +150,19 @@ Deploy the matching application version at the same time: the new code
 calls the 11-argument function.
 
 Then run `verify.sql` (read-only). Every row must be `true`; an error means
-a file was not applied.
+a file was not applied. It also checks the protected SDC tables, which change
+only through guarded functions, so `service_role` keeps less than CRUD:
+`SELECT` on `sdc_sender_budget_approvals`, `sdc_sender_budget_attempts`,
+`sdc_ai_budget_approvals`, `sdc_ai_budget_attempts`, `sdc_marketing_consent`,
+`sdc_marketing_consent_events` and `sdc_campaign_budget_holds`; `SELECT`,
+`INSERT` and `UPDATE` on `sdc_ai_assist_settings`. No other API grant, column
+grants included; RLS on, no policy. Every other public table keeps
+`service_role` CRUD. Guarded functions are `service_role` only;
+`sdc_settle_sender_attempt`, `sdc_settle_ai_attempt` and the consent trigger
+are operator-only. These rows cover the budget, consent and campaign files
+that are present, so they also pass before `sdc_006`. A partly present file
+fails, and the last row names the files found: after `sdc_011` it must list
+`sdc_006, sdc_007, sdc_010, sdc_011`.
 
 The application refuses to send (consent cannot be verified) and treats the
 account as restricted (policy cannot be read) until these are applied. That

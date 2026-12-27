@@ -1,8 +1,18 @@
 -- KareOps Connect — read-only checks after supabase/migrations and
--- supabase/sdc/sdc_001..004. Changes nothing.
+-- supabase/sdc/sdc_001..004, and again after each later sdc_ file.
+-- Changes nothing.
 --
 -- Note: has_*_privilege with a list ('A,B') is true when ANY is held,
 -- so "has all" checks below test each privilege separately.
+--
+-- Protected SDC tables (sdc_006, sdc_010, sdc_011): budget ledgers,
+-- marketing consent and campaign holds change only through guarded
+-- SECURITY DEFINER functions, so service_role holds exactly the grants
+-- listed in protected_expected and no API role holds any other, at table
+-- or column level. Every other public table keeps service_role CRUD.
+-- These checks cover the files that are present: before sdc_006 (the
+-- sdc_004 preflight) they pass with nothing to check, a partly present
+-- file fails, and the last info row names the files found.
 --
 -- Evaluation-order safety: PostgreSQL may evaluate WHERE conditions in
 -- any order and may push them into a scan of all of pg_class. Calling
@@ -27,9 +37,30 @@ public_sequences AS MATERIALIZED (
     FROM pg_class c
    WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'S'
 ),
+-- The intended service_role grants on each protected table, from the file that creates it.
+protected_expected(relname, file, service_privs) AS (
+  VALUES ('sdc_sender_budget_approvals',  'sdc_006', ARRAY['SELECT']),
+         ('sdc_sender_budget_attempts',   'sdc_006', ARRAY['SELECT']),
+         ('sdc_ai_budget_approvals',      'sdc_010', ARRAY['SELECT']),
+         ('sdc_ai_budget_attempts',       'sdc_010', ARRAY['SELECT']),
+         ('sdc_ai_assist_settings',       'sdc_010', ARRAY['SELECT', 'INSERT', 'UPDATE']),
+         ('sdc_marketing_consent',        'sdc_011', ARRAY['SELECT']),
+         ('sdc_marketing_consent_events', 'sdc_011', ARRAY['SELECT']),
+         ('sdc_campaign_budget_holds',    'sdc_011', ARRAY['SELECT'])
+),
+-- Every table privilege except MAINTAIN (PostgreSQL 17 only). Column-level
+-- ones also count when granted on a single column.
+privilege_kinds(priv, column_level) AS (
+  VALUES ('SELECT', TRUE), ('INSERT', TRUE), ('UPDATE', TRUE), ('DELETE', FALSE),
+         ('TRUNCATE', FALSE), ('REFERENCES', TRUE), ('TRIGGER', FALSE)
+),
+api_roles(role) AS (
+  VALUES ('service_role'), ('authenticated'), ('anon'), ('public')
+),
 -- Guarded privilege tests: never call a privilege function on the wrong kind.
 table_privs AS MATERIALIZED (
   SELECT t.relname,
+         t.relname IN (SELECT relname FROM protected_expected) AS protected,
          CASE WHEN t.relkind IN ('r', 'p') THEN
            has_table_privilege('anon', t.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
          END AS anon_any,
@@ -40,6 +71,41 @@ table_privs AS MATERIALIZED (
            AND has_table_privilege('service_role', t.oid, 'DELETE')
          END AS service_crud
     FROM public_tables t
+),
+-- Each privilege of each API role on each present protected table, against
+-- the intended one. An expected grant must be table-wide; anything else must
+-- be absent on every column too.
+protected_grants AS MATERIALIZED (
+  SELECT e.relname, r.role, k.priv,
+         (r.role = 'service_role' AND k.priv = ANY (e.service_privs)) AS expected,
+         CASE WHEN t.relkind IN ('r', 'p') THEN
+           CASE WHEN r.role = 'service_role' AND k.priv = ANY (e.service_privs)
+                  THEN has_table_privilege(r.role, t.oid, k.priv)
+                WHEN k.column_level THEN has_any_column_privilege(r.role, t.oid, k.priv)
+                ELSE has_table_privilege(r.role, t.oid, k.priv)
+           END
+         END AS held
+    FROM protected_expected e
+    JOIN public_tables t ON t.relname = e.relname
+    CROSS JOIN privilege_kinds k
+    CROSS JOIN api_roles r
+),
+-- The other SDC tables: no API role but service_role may hold anything,
+-- except that members read account policies and WhatsApp consent.
+sdc_api_grants AS MATERIALIZED (
+  SELECT t.relname, r.role, k.priv,
+         (r.role = 'authenticated' AND k.priv = 'SELECT'
+          AND t.relname IN ('sdc_account_policies', 'sdc_contact_consent', 'sdc_contact_consent_events')) AS expected,
+         CASE WHEN t.relkind IN ('r', 'p') THEN
+           CASE WHEN k.column_level THEN has_any_column_privilege(r.role, t.oid, k.priv)
+                ELSE has_table_privilege(r.role, t.oid, k.priv)
+           END
+         END AS held
+    FROM public_tables t
+    CROSS JOIN privilege_kinds k
+    CROSS JOIN api_roles r
+   WHERE t.relname LIKE 'sdc\_%' AND r.role <> 'service_role'
+     AND t.relname NOT IN (SELECT relname FROM protected_expected)
 ),
 sequence_privs AS MATERIALIZED (
   SELECT s.relname,
@@ -55,6 +121,46 @@ own_functions AS MATERIALIZED (
      AND p.prokind IN ('f', 'p')
      AND NOT EXISTS (SELECT 1 FROM pg_depend d
                       WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+),
+-- The guarded functions of the budget, consent and campaign files. Operator-
+-- only ones (settlement from a billing record, the consent-following
+-- trigger) are executable by no API role, not even service_role.
+sdc_functions_expected(sig, file, operator_only) AS (
+  VALUES ('public.sdc_sender_budget_usage(text, uuid)', 'sdc_006', FALSE),
+         ('public.sdc_reserve_sender_budget(text, text, uuid, text, text)', 'sdc_006', FALSE),
+         ('public.sdc_observe_sender_delivery(uuid, text, uuid, text, timestamptz, text, boolean)', 'sdc_006', FALSE),
+         ('public.sdc_accept_sender_attempt(uuid, text, uuid, text)', 'sdc_007', FALSE),
+         ('public.sdc_release_sender_attempt(uuid, text, uuid)', 'sdc_007', FALSE),
+         ('public.sdc_observe_sender_failure(uuid, text, uuid, text)', 'sdc_007', FALSE),
+         ('public.sdc_settle_sender_attempt(uuid, bigint, text)', 'sdc_007', TRUE),
+         ('public.sdc_ai_budget_usage(uuid, text)', 'sdc_010', FALSE),
+         ('public.sdc_ai_budget_status(uuid)', 'sdc_010', FALSE),
+         ('public.sdc_reserve_ai_budget(uuid, text, text, text, text, text, integer, uuid, uuid)', 'sdc_010', FALSE),
+         ('public.sdc_finish_ai_attempt(uuid, uuid, text, integer, integer, text)', 'sdc_010', FALSE),
+         ('public.sdc_settle_ai_attempt(uuid, bigint, bigint, text)', 'sdc_010', TRUE),
+         ('public.sdc_set_marketing_consent(uuid, uuid, text, text, timestamptz, text, text, text, text)', 'sdc_011', FALSE),
+         ('public.sdc_reserve_campaign_hold(text, text, uuid, uuid, bigint, bigint)', 'sdc_011', FALSE),
+         ('public.sdc_reserve_campaign_send(text, text, uuid, text, uuid)', 'sdc_011', FALSE),
+         ('public.sdc_release_campaign_hold(uuid, uuid, text)', 'sdc_011', FALSE),
+         ('public.sdc_marketing_consent_follow_stop()', 'sdc_011', TRUE)
+),
+sdc_function_privs AS MATERIALIZED (
+  SELECT e.sig, e.file, e.operator_only, p.oid IS NOT NULL AS present,
+         CASE WHEN p.oid IS NOT NULL THEN has_function_privilege('service_role', p.oid, 'EXECUTE') END AS service_exec,
+         CASE WHEN p.oid IS NOT NULL THEN
+           has_function_privilege('authenticated', p.oid, 'EXECUTE')
+           OR has_function_privilege('anon', p.oid, 'EXECUTE')
+           OR has_function_privilege('public', p.oid, 'EXECUTE')
+         END AS member_exec
+    FROM sdc_functions_expected e
+    LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.sig)
+),
+-- Each file's protected tables and guarded functions are all present or none.
+sdc_file_objects AS MATERIALIZED (
+  SELECT e.file, 'public.' || e.relname AS object, t.oid IS NOT NULL AS present
+    FROM protected_expected e LEFT JOIN public_tables t ON t.relname = e.relname
+  UNION ALL
+  SELECT file, sig, present FROM sdc_function_privs
 ),
 realtime_expected(relname) AS (
   VALUES ('messages'), ('conversations'), ('message_reactions'), ('flow_runs'),
@@ -125,9 +231,27 @@ checks(item, ok, detail) AS (
          NOT EXISTS (SELECT 1 FROM table_privs WHERE anon_any IS DISTINCT FROM FALSE),
          (SELECT string_agg(relname, ', ') FROM table_privs WHERE anon_any IS DISTINCT FROM FALSE)
   UNION ALL
-  SELECT 'service_role has CRUD on every public table',
-         NOT EXISTS (SELECT 1 FROM table_privs WHERE service_crud IS DISTINCT FROM TRUE),
-         (SELECT string_agg(relname, ', ') FROM table_privs WHERE service_crud IS DISTINCT FROM TRUE)
+  SELECT 'service_role has CRUD on every public table except the protected SDC tables',
+         NOT EXISTS (SELECT 1 FROM table_privs WHERE NOT protected AND service_crud IS DISTINCT FROM TRUE),
+         (SELECT string_agg(relname, ', ') FROM table_privs WHERE NOT protected AND service_crud IS DISTINCT FROM TRUE)
+  UNION ALL
+  SELECT 'protected SDC tables: service_role exactly as intended, no other API grant (no direct writes)',
+         NOT EXISTS (SELECT 1 FROM protected_grants WHERE held IS DISTINCT FROM expected),
+         (SELECT string_agg(relname || ': ' || role || CASE WHEN expected THEN ' lacks ' ELSE ' has ' END || priv,
+                            ', ' ORDER BY relname, role, priv)
+            FROM protected_grants WHERE held IS DISTINCT FROM expected)
+  UNION ALL
+  SELECT 'protected SDC tables: RLS on, no policy',
+         NOT EXISTS (SELECT 1 FROM protected_expected e JOIN public_tables t ON t.relname = e.relname
+                      WHERE NOT t.relrowsecurity OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = t.oid)),
+         (SELECT string_agg(t.relname, ', ') FROM protected_expected e JOIN public_tables t ON t.relname = e.relname
+           WHERE NOT t.relrowsecurity OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = t.oid))
+  UNION ALL
+  SELECT 'other SDC tables: no anon, authenticated or PUBLIC grant beyond member reads',
+         NOT EXISTS (SELECT 1 FROM sdc_api_grants WHERE held IS DISTINCT FROM expected),
+         (SELECT string_agg(relname || ': ' || role || CASE WHEN expected THEN ' lacks ' ELSE ' has ' END || priv,
+                            ', ' ORDER BY relname, role, priv)
+            FROM sdc_api_grants WHERE held IS DISTINCT FROM expected)
   UNION ALL
   SELECT 'authenticated can read app tables (064 applied)',
          has_table_privilege('authenticated', 'public.conversations', 'SELECT')
@@ -170,6 +294,35 @@ checks(item, ok, detail) AS (
      AND has_function_privilege('authenticated', 'public.touch_presence(text)', 'EXECUTE')
      AND has_function_privilege('authenticated', 'public.redeem_invitation(text)', 'EXECUTE')
      AND has_function_privilege('authenticated', 'public.dashboard_overview(integer, text)', 'EXECUTE'), NULL
+  UNION ALL
+  SELECT 'no sdc_ function is executable by anon, authenticated or PUBLIC',
+         NOT EXISTS (SELECT 1 FROM own_functions
+                      WHERE proname LIKE 'sdc\_%'
+                        AND (has_function_privilege('anon', oid, 'EXECUTE')
+                             OR has_function_privilege('authenticated', oid, 'EXECUTE')
+                             OR has_function_privilege('public', oid, 'EXECUTE'))),
+         (SELECT string_agg(f::text, ', ') FROM own_functions
+           WHERE proname LIKE 'sdc\_%'
+             AND (has_function_privilege('anon', oid, 'EXECUTE')
+                  OR has_function_privilege('authenticated', oid, 'EXECUTE')
+                  OR has_function_privilege('public', oid, 'EXECUTE')))
+  UNION ALL
+  SELECT 'guarded SDC budget, consent and campaign functions: service_role only',
+         NOT EXISTS (SELECT 1 FROM sdc_function_privs
+                      WHERE present AND NOT operator_only AND (service_exec IS DISTINCT FROM TRUE OR member_exec IS DISTINCT FROM FALSE)),
+         (SELECT string_agg(sig, ', ') FROM sdc_function_privs
+           WHERE present AND NOT operator_only AND (service_exec IS DISTINCT FROM TRUE OR member_exec IS DISTINCT FROM FALSE))
+  UNION ALL
+  SELECT 'operator-only SDC functions (settlement, consent trigger): no API role can execute',
+         NOT EXISTS (SELECT 1 FROM sdc_function_privs
+                      WHERE present AND operator_only AND (service_exec IS DISTINCT FROM FALSE OR member_exec IS DISTINCT FROM FALSE)),
+         (SELECT string_agg(sig, ', ') FROM sdc_function_privs
+           WHERE present AND operator_only AND (service_exec IS DISTINCT FROM FALSE OR member_exec IS DISTINCT FROM FALSE))
+  UNION ALL
+  SELECT 'budget, consent and campaign files complete (sdc_006, sdc_007, sdc_010, sdc_011: all objects or none)',
+         NOT EXISTS (SELECT 1 FROM sdc_file_objects GROUP BY file HAVING bool_or(present) AND NOT bool_and(present)),
+         (SELECT string_agg(file || ' lacks ' || object, ', ' ORDER BY file, object) FROM sdc_file_objects o
+           WHERE NOT present AND EXISTS (SELECT 1 FROM sdc_file_objects p WHERE p.file = o.file AND p.present))
   -- ---- storage ------------------------------------------------------
   UNION ALL
   SELECT 'media buckets exist and are private',
@@ -212,4 +365,11 @@ SELECT item, ok, detail FROM checks
 UNION ALL
 -- Informational: the project's automatic-RLS event trigger(s).
 SELECT 'info: event triggers = ' || coalesce(string_agg(evtname || ' (' || evtevent || ')', ', '), 'none'), TRUE, NULL
-  FROM pg_event_trigger;
+  FROM pg_event_trigger
+UNION ALL
+-- Informational: which budget, consent and campaign files the checks above
+-- covered. After the whole order it must name all four.
+SELECT 'info: budget, consent and campaign files present = '
+       || coalesce((SELECT string_agg(file, ', ' ORDER BY file)
+                      FROM (SELECT file FROM sdc_file_objects GROUP BY file HAVING bool_and(present)) f), 'none'),
+       TRUE, NULL;

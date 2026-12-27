@@ -26,7 +26,7 @@ cleanup() {
 trap cleanup EXIT
 
 status=0
-for test_file in migrations.test.mjs workflow-runtime.test.mjs sender-budget.test.mjs ai-budget.test.mjs campaigns.test.mjs; do
+for test_file in migrations.test.mjs verify.test.mjs workflow-runtime.test.mjs sender-budget.test.mjs ai-budget.test.mjs campaigns.test.mjs; do
   [[ -n "$filter" && "$test_file" != *"$filter"* ]] && continue
   sock="$(mktemp -d /tmp/sdc8e-pg.XXXXXX)"
   initdb -A trust -E UTF8 --no-locale -D "$sock/data" >/dev/null

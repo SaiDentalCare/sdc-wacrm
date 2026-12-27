@@ -233,12 +233,16 @@ values. Only the publishable/anon key is allowed in the browser.
 
 1. `verify.sql` (step 11): every row `ok = t`. It checks the SDC objects and
    the opt-in rule, RLS on every public table, no `anon` table privilege,
-   `service_role` CRUD everywhere, 064 grants for `authenticated`, `anon`
+   `service_role` CRUD on every ordinary table, 064 grants for `authenticated`, `anon`
    functions limited to `peek_invitation`, `search_path` on every SECURITY
    DEFINER function, private buckets and no anonymous storage read policy,
    the six Realtime tables (and no SDC table), and the `auth.users` trigger.
-   Its last row lists the project's event triggers, including the automatic
-   RLS one.
+   Where the development-only budget, consent and campaign files are present
+   (`sdc_006`, `sdc_007`, `sdc_010`, `sdc_011`), it also checks their exact
+   protected-table grants and their `service_role`-only and operator-only
+   functions (`supabase/sdc/README.md`). Its last two rows list the project's
+   event triggers, including the automatic RLS one, and which of those files
+   are present (`none` in this production order).
 2. `supabase migration list --linked`: local and remote columns match.
 3. Security Advisor: only `extension_in_public`.
 4. Application smoke test with a Meta **test** number (after deployment):
